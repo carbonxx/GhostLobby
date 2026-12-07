@@ -46,7 +46,7 @@ The game only uses locations that are close enough to you, and that differs for 
 1. Select **Unblock all**, then **Apply**.
 2. Start the game and stay in the menu.
 3. On the **Record servers** tab, select **Start recording**, then search for a DMZ match. Select **Stop recording** when you're in a match, or after about 2 minutes.
-4. On the **Locations** tab, select **Empty lobby (from recording)**. It allows only the locations your game used where it's night now.
+4. On the **Locations** tab, select **Empty lobby**. It allows only the locations your game used where it's night now.
 5. Select **Apply** and restart the game.
 
 Do this again whenever the time of day changes; every location gets quiet at a different time. If you see **"Unable to connect to a data center"**, you blocked every location your game accepts. Allow one more location from your recording.
@@ -54,7 +54,7 @@ Do this again whenever the time of day changes; every location gets quiet at a d
 ## Manual use
 
 - Click a location to block it (`[x]` = blocked). Click a region to toggle all of its locations.
-- **Allow only quiet now:** allows every location where it's night. It may include locations too far away for your game.
+- **Night only:** allows every location where it's night. It may include locations too far away for your game.
 - **Apply** writes the rules (`Apply *` means there are unapplied changes). **Reset** cancels unapplied changes.
 - Don't apply changes during a match. If you block your current server, you disconnect.
 - Rules stay active after the app closes. To remove them: **Unblock all**, then **Apply**.

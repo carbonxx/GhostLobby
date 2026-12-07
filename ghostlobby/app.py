@@ -13,14 +13,12 @@ from datetime import datetime
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
 from tkinter import filedialog, messagebox, ttk
-from tkinter import font as tkfont
 
-from . import __version__, firewall, game, recorder, regions, update, zones
+from . import __version__, firewall, game, recorder, regions, theme, update, zones
 
 APP = "GhostLobby"
 DATA = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), APP)
 NO_WINDOW = 0x08000000
-ON, OFF = "[x]", "[ ]"
 
 
 def is_admin() -> bool:
@@ -72,6 +70,9 @@ class App:
         self.pings: dict[str, str] = {}
         self.rec: recorder.Recorder | None = None
         self.busy = False
+        self.theme = getattr(root, "_gl_theme", None) or theme.Theme(root)
+        root._gl_theme = self.theme
+        self.pal = self.theme.p
 
         root.title(f"{APP} - empty DMZ lobby finder")
         root.geometry("960x680")
@@ -125,26 +126,35 @@ class App:
 
         self.status_var = tk.StringVar(value="" if self.admin else
                                        "Not running as administrator: you can look, but Apply and Record do not work.")
-        ttk.Label(self.root, textvariable=self.status_var, padding=(10, 0, 10, 8)).pack(fill="x")
+        ttk.Separator(self.root).pack(fill="x")
+        bottom = ttk.Frame(self.root, padding=(10, 5, 10, 6))
+        bottom.pack(fill="x")
+        ttk.Label(bottom, textvariable=self.status_var).pack(side="left")
+        self.info_var = tk.StringVar()
+        ttk.Label(bottom, textvariable=self.info_var, style="Muted.TLabel").pack(side="right")
 
     def _build_locations(self, parent):
         f = ttk.Frame(parent, padding=6)
         bar = ttk.Frame(f)
         bar.pack(fill="x", pady=(0, 6))
+        def gap():
+            ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=8, pady=3)
         ttk.Button(bar, text="Block all", command=self.block_all).pack(side="left")
-        ttk.Button(bar, text="Unblock all", command=self.unblock_all).pack(side="left", padx=4)
-        ttk.Button(bar, text="Allow only quiet now", command=self.allow_quiet).pack(side="left")
-        ttk.Button(bar, text="Empty lobby (from recording)", command=self.empty_lobby).pack(side="left", padx=(4, 0))
-        ttk.Button(bar, text="Test ping", command=self.test_ping).pack(side="left", padx=4)
-        self.apply_btn = ttk.Button(bar, text="Apply", command=self.apply)
+        ttk.Button(bar, text="Unblock all", command=self.unblock_all).pack(side="left", padx=(4, 0))
+        gap()
+        ttk.Button(bar, text="Empty lobby", command=self.empty_lobby).pack(side="left")
+        ttk.Button(bar, text="Night only", command=self.allow_quiet).pack(side="left", padx=(4, 0))
+        gap()
+        ttk.Button(bar, text="Test ping", command=self.test_ping).pack(side="left")
+        self.apply_btn = ttk.Button(bar, text="Apply", command=self.apply, style="Accent.TButton")
         self.apply_btn.pack(side="right")
         ttk.Button(bar, text="Reset", command=self.reset).pack(side="right", padx=4)
 
         cols = ("time", "quiet", "ping", "state")
         self.tree = ttk.Treeview(f, columns=cols, selectmode="none")
-        self.tree.heading("#0", text="Location  ([x] = blocked)")
-        for c, t, w in (("time", "Local time", 100), ("quiet", "Quiet now", 90),
-                        ("ping", "Ping", 80), ("state", "Firewall", 120)):
+        self.tree.heading("#0", text="Location   (checked = blocked)", anchor="w")
+        for c, t, w in (("time", "Local time", 90), ("quiet", "Quiet now", 90),
+                        ("ping", "Ping", 70), ("state", "Status", 140)):
             self.tree.heading(c, text=t)
             self.tree.column(c, width=w, anchor="center", stretch=False)
         self.tree.column("#0", width=340)
@@ -153,8 +163,10 @@ class App:
         self.tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         self.tree.bind("<Button-1>", self.on_click)
-        self.tree.tag_configure("quiet", foreground="#1a7f37")
-        self.tree.tag_configure("changed", background="#fff4ce")
+        self.tree.tag_configure("region", font=("Segoe UI", 10, "bold"))
+        self.tree.tag_configure("blocked", foreground=self.pal["blocked"])
+        self.tree.tag_configure("quiet", foreground=self.pal["quiet"])
+        self.tree.tag_configure("changed", background=self.pal["changed"])
         return f
 
     def _build_recorder(self, parent):
@@ -179,7 +191,7 @@ class App:
         self.rtree.configure(yscrollcommand=sb.set)
         self.rtree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
-        self.rtree.tag_configure("blocked", foreground="#b42318")
+        self.rtree.tag_configure("blocked", foreground=self.pal["blocked"])
         return f
 
     # ---------- helpers ----------
@@ -252,25 +264,32 @@ class App:
         for r in self.rl.regions:
             ids = [l.id for l in r.locations]
             nb = sum(i in self.pending for i in ids)
-            mark = ON if nb == len(ids) and ids else OFF if nb == 0 else "[-]"
-            self.tree.insert("", "end", iid="R:" + r.id, text=f"{mark} {r.name}",
-                             values=("", "", "", f"{nb} of {len(ids)} blocked"),
+            box = "on" if nb == len(ids) and ids else "off" if nb == 0 else "part"
+            self.tree.insert("", "end", iid="R:" + r.id, text=f"  {r.name}", image=self.theme.boxes[box],
+                             values=("", "", "", f"{nb} of {len(ids)} blocked"), tags=("region",),
                              open=open_state.get("R:" + r.id, True))
             for l in r.locations:
                 t = zones.local_time(l.id)
                 quiet = zones.is_quiet(l.id)
                 tags = []
-                if quiet:
+                if l.id in self.applied:
+                    tags.append("blocked")
+                elif quiet:
                     tags.append("quiet")
-                if (l.id in self.pending) != (l.id in self.applied):
+                changed = (l.id in self.pending) != (l.id in self.applied)
+                if changed:
                     tags.append("changed")
                 state = "blocked" if l.id in self.applied else "allowed"
-                self.tree.insert("R:" + r.id, "end", iid="L:" + l.id,
-                                 text=f"{ON if l.id in self.pending else OFF} {l.name}",
-                                 values=(t.strftime("%H:%M") if t else "", "yes" if quiet else "",
+                if changed:
+                    state = "will block" if l.id in self.pending else "will allow"
+                self.tree.insert("R:" + r.id, "end", iid="L:" + l.id, text=f"  {l.name}",
+                                 image=self.theme.boxes["on" if l.id in self.pending else "off"],
+                                 values=(t.strftime("%H:%M") if t else "", "night" if quiet else "",
                                          self.pings.get(l.id, ""), state), tags=tags)
-        changed = self.pending != self.applied
-        self.apply_btn.configure(text="Apply *" if changed else "Apply")
+        n_changed = len(self.pending ^ self.applied)
+        self.apply_btn.configure(text=f"Apply ({n_changed})" if n_changed else "Apply")
+        self.info_var.set(f"{len(self.applied)} of {len(self.rl.locations())} blocked   |   "
+                          f"server list {self.rl.generated[:10]}")
 
     def on_click(self, event):
         if self.tree.identify_region(event.x, event.y) not in ("tree", "cell"):
@@ -487,7 +506,7 @@ class App:
     STEPS = [
         ("Record once", "Open the Record servers tab and click Start recording. "
                         "Queue for DMZ, and click Stop once you're in a match."),
-        ("Pick an empty lobby", "On the Locations tab, click Empty lobby (from recording), then Apply."),
+        ("Pick an empty lobby", "On the Locations tab, click Empty lobby, then Apply."),
         ("Play", "Restart the game and queue again."),
     ]
     NOTES = [
@@ -501,24 +520,23 @@ class App:
         w.title(APP)
         w.resizable(False, False)
         w.transient(self.root)
-        body = tk.Frame(w, padx=20, pady=16)
+        self.theme.window(w)
+        body = ttk.Frame(w, padding=(20, 16))
         body.pack(fill="both")
-        tk.Label(body, text=title, font=("Segoe UI", 13, "bold")).pack(anchor="w", pady=(0, 10))
+        ttk.Label(body, text=title, style="Title.TLabel").pack(anchor="w", pady=(0, 10))
         for n, (head, text) in enumerate(self.STEPS, 1):
-            row = tk.Frame(body)
+            row = ttk.Frame(body)
             row.pack(fill="x", pady=(0, 8))
-            tk.Label(row, text=str(n), font=("Segoe UI", 9, "bold"), fg="white", bg="#2f6fe4",
-                     width=2).pack(side="left", anchor="n", padx=(0, 10), pady=(2, 0))
-            col = tk.Frame(row)
+            ttk.Label(row, text=str(n), style="Badge.TLabel").pack(side="left", anchor="n", padx=(0, 10), pady=(2, 0))
+            col = ttk.Frame(row)
             col.pack(side="left", fill="x")
-            tk.Label(col, text=head, font=("Segoe UI", 10, "bold"), anchor="w").pack(fill="x")
-            tk.Label(col, text=text, font=("Segoe UI", 10), wraplength=360, justify="left",
-                     anchor="w").pack(fill="x", pady=(2, 0))
+            ttk.Label(col, text=head, style="Heading.TLabel").pack(fill="x")
+            ttk.Label(col, text=text, wraplength=360, justify="left").pack(fill="x", pady=(2, 0))
         ttk.Separator(body).pack(fill="x", pady=(4, 8))
         for note in self.NOTES:
-            tk.Label(body, text=note, font=("Segoe UI", 9), fg="#555", wraplength=390, justify="left",
-                     anchor="w").pack(fill="x", pady=(0, 5))
-        btn = ttk.Button(body, text="Got it", command=w.destroy)
+            ttk.Label(body, text=note, style="Muted.TLabel", wraplength=390, justify="left",
+                      font=("Segoe UI", 9)).pack(fill="x", pady=(0, 5))
+        btn = ttk.Button(body, text="Got it", command=w.destroy, style="Accent.TButton")
         btn.pack(anchor="e", pady=(8, 0))
         w.bind("<Return>", lambda e: w.destroy())
         w.bind("<Escape>", lambda e: w.destroy())
@@ -561,13 +579,14 @@ class SettingsWindow:
             return
         self.app = app
         w = self.win = SettingsWindow._open = tk.Toplevel(app.root)
+        app.theme.window(w)
         w.title(f"{APP} - settings")
         w.resizable(False, False)
         w.transient(app.root)
         f = ttk.Frame(w, padding=16)
         f.pack(fill="both")
 
-        ttk.Label(f, text="Updates", font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        ttk.Label(f, text="Updates", style="Heading.TLabel").pack(anchor="w")
         self.list_var = tk.BooleanVar(value=app.settings.auto_update_list)
         self.app_var = tk.BooleanVar(value=app.settings.check_app_updates)
         ttk.Checkbutton(f, text="Update the server list automatically (weekly)", variable=self.list_var,
@@ -577,35 +596,35 @@ class SettingsWindow:
         row = ttk.Frame(f)
         row.pack(fill="x", pady=(6, 0))
         ttk.Button(row, text="Update server list now", command=self.update_list).pack(side="left")
-        self.list_lbl = ttk.Label(row, text=self._list_text(), foreground="#666")
+        self.list_lbl = ttk.Label(row, text=self._list_text(), style="Muted.TLabel")
         self.list_lbl.pack(side="left", padx=8)
 
         ttk.Separator(f).pack(fill="x", pady=12)
-        ttk.Label(f, text="Fix problems", font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        ttk.Label(f, text="Fix problems", style="Heading.TLabel").pack(anchor="w")
         row = ttk.Frame(f)
         row.pack(fill="x", pady=(6, 0))
         ttk.Button(row, text="Remove all blocks", command=self.remove_all).pack(side="left")
-        ttk.Label(row, text="Deletes only GhostLobby's firewall rules.", foreground="#666").pack(side="left", padx=8)
+        ttk.Label(row, text="Deletes only GhostLobby's firewall rules.", style="Muted.TLabel").pack(side="left", padx=8)
         row = ttk.Frame(f)
         row.pack(fill="x", pady=(6, 0))
         ttk.Button(row, text="Reset Windows log setting", command=self.reset_audit).pack(side="left")
-        ttk.Label(row, text="Use if GhostLobby closed during a recording.", foreground="#666").pack(side="left", padx=8)
+        ttk.Label(row, text="Use if GhostLobby closed during a recording.", style="Muted.TLabel").pack(side="left", padx=8)
         row = ttk.Frame(f)
         row.pack(fill="x", pady=(6, 0))
         ttk.Button(row, text="Open recordings folder", command=app.open_recordings).pack(side="left")
 
         ttk.Separator(f).pack(fill="x", pady=12)
-        ttk.Label(f, text="About", font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        ttk.Label(f, text="About", style="Heading.TLabel").pack(anchor="w")
         ttk.Label(f, text=f"GhostLobby {__version__}  -  License: GPL-3.0").pack(anchor="w", pady=(4, 0))
         ttk.Label(f, text="Blocks Call of Duty server locations with Windows Firewall rules. "
-                          "Never touches the game.", foreground="#666", wraplength=420).pack(anchor="w", pady=(2, 0))
+                          "Never touches the game.", style="Muted.TLabel", wraplength=420).pack(anchor="w", pady=(2, 0))
         links = ttk.Frame(f)
         links.pack(anchor="w", pady=(6, 0))
         for text, url in (("Repository", update.REPO_URL), ("Releases", update.RELEASES_URL)):
-            l = tk.Label(links, text=text, fg="#2f6fe4", cursor="hand2", font=("Segoe UI", 10, "underline"))
+            l = ttk.Label(links, text=text, style="Link.TLabel", cursor="hand2")
             l.pack(side="left", padx=(0, 14))
             l.bind("<Button-1>", lambda e, u=url: os.startfile(u))
-        ttk.Button(f, text="Close", command=w.destroy).pack(anchor="e", pady=(14, 0))
+        ttk.Button(f, text="Close", command=w.destroy, style="Accent.TButton").pack(anchor="e", pady=(14, 0))
         w.bind("<Escape>", lambda e: w.destroy())
         w.update_idletasks()
         x = app.root.winfo_rootx() + (app.root.winfo_width() - w.winfo_width()) // 2
@@ -668,17 +687,5 @@ def main():
             return
         # The user said no to the prompt: open in view-only mode.
     root = tk.Tk()
-    style = ttk.Style()
-    try:
-        style.theme_use("vista")
-    except tk.TclError:
-        pass
-    # Windows 11 body text size (Segoe UI, about 10 pt). Same layout.
-    for name in ("TkDefaultFont", "TkTextFont", "TkHeadingFont", "TkMenuFont"):
-        tkfont.nametofont(name).configure(family="Segoe UI", size=10)
-    style.configure("Treeview", rowheight=24, font=("Segoe UI", 10))
-    style.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"))
-    style.configure("TButton", padding=(8, 3))
-    style.configure("TNotebook.Tab", padding=(10, 4))
     App(root, is_admin())
     root.mainloop()
