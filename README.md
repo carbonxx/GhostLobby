@@ -1,3 +1,5 @@
+<img src="assets/icon.png" width="96" alt="GhostLobby logo">
+
 # GhostLobby
 
 **Find empty DMZ lobbies in Call of Duty, from anywhere in the world.**

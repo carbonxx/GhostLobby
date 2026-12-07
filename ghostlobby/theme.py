@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ctypes
+import os
+import sys
 import tkinter as tk
 import winreg
 from tkinter import font as tkfont
@@ -20,6 +22,13 @@ DARK = {
     "on_accent": "#000000", "select": "#323a45", "blocked": "#ff99a4", "quiet": "#6ccb5f",
     "changed": "#433519", "heading": "#2f2f2f", "field": "#2b2b2b",
 }
+
+
+def icon_path() -> str | None:
+    """assets/icon.ico, next to the package or inside the packaged .exe."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    path = os.path.join(base, "assets", "icon.ico")
+    return path if os.path.exists(path) else None
 
 
 def windows_dark() -> bool:
@@ -73,6 +82,13 @@ class Theme:
         self._check = {k: _box(self.p, k, 22) for k in ("off", "on")}
         self._style()
         self.window(root)
+        try:  # own taskbar button and icon, also when started with pythonw
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("GhostLobby")
+        except Exception:
+            pass
+        ico = icon_path()
+        if ico:
+            root.iconbitmap(default=ico)  # also used by every later window
 
     def window(self, win: tk.Misc) -> None:
         win.configure(bg=self.p["bg"])
