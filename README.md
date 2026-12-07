@@ -1,70 +1,81 @@
 # CSP-Plus
 
-A small Windows app that picks the server locations Call of Duty can use (MW4, DMZ, Warzone, and any game started from Call of Duty HQ / `cod.exe`). It blocks the locations you don't want with Windows Firewall rules, so the game has to use the ones you allow.
+**Find empty DMZ lobbies in Call of Duty, from anywhere in the world.**
 
-It's a rewrite in Python of the idea behind [CoD Server Picker](https://github.com/1ukah/cod-server-picker) (GPL-3.0), with these changes:
+A free, open-source Windows app that picks which server locations Call of Duty can use. It works with MW4, DMZ, Warzone and any game started from Call of Duty HQ (`cod.exe`). It blocks the locations you don't want with Windows Firewall rules, so the game has to use the ones you allow. Pick a location where it's the middle of the night and the lobbies are nearly empty, which is ideal for looting and XP in DMZ.
 
-| | CoD Server Picker | CSP-Plus |
-|---|---|---|
-| Google Cloud coverage | 18 Google regions. Taiwan, Tel Aviv, Oregon, Google Seoul and others are missing, so "Block all" leaks | **Every Google Cloud region** from Google's official IP list (56 locations) |
-| Recorder | Only shows connections that got through | Shows **blocked attempts too** (event 5157), so you see every location the game *tries* |
-| Recorder reliability | Only `cod.exe`, saved when you stop | Reads every new event on each poll (1 s), counts any program in the game folder, saves to disk every 5 s |
-| Crash safety | Manual "Reset audit policy" | Keeps an audit policy backup on disk and restores it on the next start |
-| Empty lobbies | - | Shows **local time** at each location and a **"Quiet now"** column (02:00-08:00 local). The **Allow only quiet now** button blocks the rest |
-| Build | Go + C compiler | None. Runs with plain Python |
+## Features
 
-## Requirements
+- **86 server locations worldwide.** It covers every region of the three cloud providers CoD uses (Google Cloud, Microsoft Azure, Vultr), built from their official IP lists. Older pickers were built from North American recordings, so for players elsewhere **Block all** leaked.
+- **Empty lobby button.** It allows only the locations your game actually uses where it's night right now.
+- **Local time and "Quiet now"** (02:00-08:00 local) for every location.
+- **Server recorder that shows blocked attempts too.** You see every location your game tries, not only the ones that got through. Recordings are saved every 5 seconds as CSV and JSON.
+- **Crash safe.** The Windows log setting the recorder changes is restored automatically.
+- **Safe by design.** See [Is it safe? Can I get banned?](#is-it-safe-can-i-get-banned).
 
-- Windows 10 or 11
-- [Python 3.10+](https://www.python.org/downloads/windows/) (tkinter is included in the standard installer)
-- Administrator rights (needed for firewall rules and the connection log)
+## Download and start
 
-## Start
+**Easiest:** download the `.exe` from the [Releases](../../releases) page and run it. Windows asks for administrator rights; select **Yes**.
+SmartScreen may warn because the app isn't code-signed: select **More info**, then **Run anyway**. Check the download against `SHA256SUMS.txt`.
 
-Double-click `csp_plus.pyw`, or run:
+**From source:** install [Python 3.10+](https://www.python.org/downloads/windows/), then double-click `csp_plus.pyw`, or run:
 
 ```powershell
 python csp_plus.pyw
 ```
 
-Windows asks for administrator rights. If you say no, the app opens in view-only mode.
+## How to get empty DMZ lobbies
 
-## Use
+The game only uses locations that are close enough to you, and that differs for every player. So first find out which locations *your* game uses:
 
-1. The game path is found automatically for Steam. For other launchers, use **Select cod.exe**.
-2. Optional: **Test ping**. Google Cloud servers don't answer ping, so they show `-`.
-3. Click locations to block them. `[x]` means blocked. Click a region to toggle all of its locations.
-   - **Allow only quiet now** allows only the locations where it's currently night.
-4. Click **Apply** (`Apply *` means you have changes that aren't applied yet). Then restart the game.
-5. To undo everything: **Unblock all**, then **Apply**.
+1. Select **Unblock all**, then **Apply**.
+2. Start the game and stay in the menu.
+3. On the **Record servers** tab, select **Start recording**, then search for a DMZ match. Select **Stop recording** when you're in a match, or after about 2 minutes.
+4. On the **Locations** tab, select **Empty lobby (from recording)**. It allows only the locations your game used where it's night now.
+5. Select **Apply** and restart the game.
 
-The rules stay active after the app closes. They block only outbound **UDP** from `cod.exe` to the selected IP ranges. Login, the store and downloads are not affected.
+Do this again whenever the time of day changes; every location gets quiet at a different time. If you see **"Unable to connect to a data center"**, you blocked every location your game accepts. Allow one more location from your recording.
 
-### Record servers
+## Manual use
 
-1. Start the game.
-2. Open **Record servers**, then click **Start recording**.
-3. Search for a match.
-4. Click **Stop recording**. The results are saved as CSV and JSON in `%LOCALAPPDATA%\CSP-Plus\recordings`.
+- Click a location to block it (`[x]` = blocked). Click a region to toggle all of its locations.
+- **Allow only quiet now:** allows every location where it's night. It may include locations too far away for your game.
+- **Apply** writes the rules (`Apply *` means there are unapplied changes). **Reset** cancels unapplied changes.
+- Don't apply changes during a match. If you block your current server, you disconnect.
+- Rules stay active after the app closes. To remove them: **Unblock all**, then **Apply**.
 
-`BLOCKED` rows show a location the game tried but your rules stopped. If every attempt is blocked, the game shows "Unable to connect to a data center": allow one of the locations it tried.
+## Is it safe? Can I get banned?
 
-## Limits (read this)
+The app is built to stay away from the game:
 
-- The app can only **remove** locations. The game decides which data centers to test based on where you connect from, and it ignores locations that are too far away. Blocking everything near you can lead to "Unable to connect to a data center" instead of a far-away lobby. Use the recorder to see which locations your game actually tries.
+- It never opens, reads, writes or attaches to the game process. It doesn't even list running processes.
+- It doesn't change any game files.
+- It only uses standard Windows features: Windows Firewall rules (outbound UDP to selected IP ranges) and the Windows connection log, used by the recorder.
+
+Blocking servers with a firewall is the same as what router "geo-filters" do. Nobody can promise anything about another company's anti-cheat, though: use it at your own risk, and only download it from this repository's Releases page.
+
+## Limits
+
+- The app can only **remove** locations. It can't make the game accept a location that's too far from you.
 - A VPN or a third-party firewall can route game traffic around Windows Firewall.
+- Google Cloud servers don't answer ping, so they show `-` in the ping test.
 
-## Remove
+## Remove completely
 
-- In the app: **Unblock all**, then **Apply**.
-- Or in an admin PowerShell: `Remove-NetFirewallRule -Group CSP-Plus`
-- Settings and recordings are in `%LOCALAPPDATA%\CSP-Plus`.
+- In the app: **Unblock all**, then **Apply**. Or in an admin PowerShell: `Remove-NetFirewallRule -Group CSP-Plus`
+- Delete `%LOCALAPPDATA%\CSP-Plus` (settings, server list, recordings).
 
 ## Data sources
 
-- Base locations: `regions.json` of [CoD Server Picker](https://github.com/1ukah/cod-server-picker) (GPL-3.0), downloaded when you click **Update server list**.
-- Google Cloud ranges: <https://www.gstatic.com/ipranges/cloud.json>
+- Base locations: `regions.json` from [CoD Server Picker](https://github.com/1ukah/cod-server-picker) (GPL-3.0), which inspired this project.
+- [Google Cloud IP ranges](https://www.gstatic.com/ipranges/cloud.json), [Azure IP ranges and service tags](https://www.microsoft.com/en-us/download/details.aspx?id=56519), [Vultr geofeed](https://geofeed.constant.com/?json).
+
+Select **Update server list** in the app to download the newest lists.
+
+## Build the .exe
+
+Push a tag like `v1.0.0`. The GitHub Actions workflow builds the `.exe` with PyInstaller and publishes a release with checksums.
 
 ## License
 
-GPL-3.0. See [LICENSE](LICENSE). This project isn't affiliated with Activision.
+GPL-3.0, see [LICENSE](LICENSE). Not affiliated with Activision, Infinity Ward or Microsoft. All trademarks belong to their owners.

@@ -114,6 +114,7 @@ class App:
         ttk.Button(bar, text="Block all", command=self.block_all).pack(side="left")
         ttk.Button(bar, text="Unblock all", command=self.unblock_all).pack(side="left", padx=4)
         ttk.Button(bar, text="Allow only quiet now", command=self.allow_quiet).pack(side="left")
+        ttk.Button(bar, text="Empty lobby (from recording)", command=self.empty_lobby).pack(side="left", padx=(4, 0))
         ttk.Button(bar, text="Test ping", command=self.test_ping).pack(side="left", padx=4)
         self.apply_btn = ttk.Button(bar, text="Apply", command=self.apply)
         self.apply_btn.pack(side="right")
@@ -266,6 +267,54 @@ class App:
         names = ", ".join(l.name for l in self.rl.locations() if l.id in quiet) or "none"
         self.status_var.set(f"Allowed (local night now): {names}. Select Apply.")
 
+    def _last_recording(self) -> list[dict]:
+        folder = os.path.join(DATA, "recordings")
+        try:
+            files = sorted(f for f in os.listdir(folder) if f.endswith(".json"))
+        except OSError:
+            return []
+        for name in reversed(files):
+            try:
+                with open(os.path.join(folder, name), encoding="utf-8") as f:
+                    rows = json.load(f).get("servers", [])
+            except (OSError, ValueError):
+                continue
+            if any(r.get("proto") == "udp" for r in rows):
+                return rows
+        return []
+
+    def empty_lobby(self):
+        """Allows the quietest locations among the ones the game really tries (last recording)."""
+        if not self.rl:
+            return
+        rows = self._last_recording()
+        by_name = {l.name: l for l in self.rl.locations()}
+        tried = {by_name[r["location"]].id for r in rows
+                 if r.get("proto") == "udp" and r.get("location") in by_name}
+        if not tried:
+            messagebox.showinfo(APP, "\n".join([
+                "No recording with game servers yet.", "",
+                "1. Unblock all and Apply.",
+                "2. Start the game.",
+                "3. Record servers while you search for a DMZ match.",
+                "4. Come back and select this button again."]))
+            return
+        quiet = {i for i in tried if zones.is_quiet(i)}
+        if quiet:
+            allow = quiet
+            msg = "Allowed (your game uses them and it is night there now): "
+        else:
+            def dist(i):  # hours to 04:00 local, the emptiest time
+                t = zones.local_time(i)
+                return min(abs(t.hour - 4), 24 - abs(t.hour - 4)) if t else 99
+            best = min(tried, key=dist)
+            allow = {best}
+            msg = "No location your game uses is in its night now. Closest to night: "
+        self.pending = {l.id for l in self.rl.locations()} - allow
+        self.refresh()
+        names = ", ".join(sorted(self.rl.location(i).name for i in allow))
+        self.status_var.set(msg + names + ". Select Apply, then restart the game.")
+
     def reset(self):
         self.pending = set(self.applied)
         self.refresh()
@@ -406,9 +455,12 @@ class App:
 def main():
     no_admin = "--no-admin" in sys.argv
     if not is_admin() and not no_admin:
-        exe = sys.executable.replace("python.exe", "pythonw.exe")
-        script = os.path.abspath(sys.argv[0])
-        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, f'"{script}"', None, 1)
+        if getattr(sys, "frozen", False):  # packaged .exe
+            exe, args = sys.executable, ""
+        else:
+            exe = sys.executable.replace("python.exe", "pythonw.exe")
+            args = f'"{os.path.abspath(sys.argv[0])}"'
+        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, args, None, 1)
         if rc > 32:
             return
         # The user said no to the prompt: open in view-only mode.

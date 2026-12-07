@@ -33,7 +33,18 @@ ZONES: dict[str, tuple[float, str]] = {
     "jp-tokyo": (9, ""), "jp-osaka": (9, ""), "kr-seoul": (9, ""), "tw-taiwan": (8, ""),
     "hk-hong-kong": (8, ""), "sg-singapore": (8, ""), "id-jakarta": (7, ""),
     "th-bangkok": (7, ""), "in-mumbai": (5.5, ""), "in-delhi": (5.5, ""),
-    "au-sydney": (10, "au"), "au-melbourne": (10, "au"),
+    "au-sydney": (10, "au"), "au-melbourne": (10, "au"), "au-canberra": (10, "au"),
+    "nz-auckland": (12, "nz"),
+    "in-pune": (5.5, ""), "in-chennai": (5.5, ""), "in-hyderabad": (5.5, ""),
+    "in-bangalore": (5.5, ""), "in-nagpur": (5.5, ""), "in-jamnagar": (5.5, ""),
+    "my-kuala-lumpur": (8, ""), "kr-busan": (9, ""),
+    "ae-dubai": (4, ""), "ae-abu-dhabi": (4, ""), "za-cape-town": (2, ""),
+    "ie-ireland": (0, "eu"), "gb-cardiff": (0, "eu"), "gb-manchester": (0, "eu"),
+    "fr-marseille": (1, "eu"), "ch-geneva": (1, "eu"), "at-vienna": (1, "eu"),
+    "dk-copenhagen": (1, "eu"), "no-oslo": (1, "eu"), "no-stavanger": (1, "eu"),
+    "br-rio": (-3, ""), "br-northeast": (-3, ""),
+    "ca-quebec": (-5, "us"), "us-san-antonio": (-6, "us"), "us-minneapolis": (-6, "us"),
+    "us-kansas-city": (-6, "us"), "us-azure-other": (-6, "us"), "us-honolulu": (-10, ""),
 }
 
 
@@ -59,6 +70,8 @@ def _dst(rule: str, now_utc: datetime, std: float) -> bool:
         return _last_sunday(y, 3) - timedelta(days=2) <= local < _last_sunday(y, 10)
     if rule == "au":  # southern hemisphere: on from October to April
         return not (_nth_sunday(y, 4, 1) <= local < _nth_sunday(y, 10, 1))
+    if rule == "nz":  # New Zealand: on from late September to April
+        return not (_nth_sunday(y, 4, 1) <= local < _last_sunday(y, 9))
     if rule == "cl":  # Chile: on from September to April
         return not (_nth_sunday(y, 4, 1) <= local < _nth_sunday(y, 9, 1))
     return False
