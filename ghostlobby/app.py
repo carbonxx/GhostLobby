@@ -1,4 +1,4 @@
-"""CSP-Plus window (tkinter)."""
+"""GhostLobby window (tkinter)."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from . import firewall, game, recorder, regions, zones
 
-APP = "CSP-Plus"
+APP = "GhostLobby"
 DATA = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), APP)
 NO_WINDOW = 0x08000000
 ON, OFF = "[x]", "[ ]"
@@ -60,7 +60,7 @@ class App:
         self.rec: recorder.Recorder | None = None
         self.busy = False
 
-        root.title(f"{APP} - CoD server picker")
+        root.title(f"{APP} - empty DMZ lobby finder")
         root.geometry("900x640")
         root.minsize(760, 480)
         root.protocol("WM_DELETE_WINDOW", self.on_close)

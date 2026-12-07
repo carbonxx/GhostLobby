@@ -1,4 +1,4 @@
-# CSP-Plus
+# GhostLobby
 
 **Find empty DMZ lobbies in Call of Duty, from anywhere in the world.**
 
@@ -18,10 +18,10 @@ A free, open-source Windows app that picks which server locations Call of Duty c
 **Easiest:** download the `.exe` from the [Releases](../../releases) page and run it. Windows asks for administrator rights; select **Yes**.
 SmartScreen may warn because the app isn't code-signed: select **More info**, then **Run anyway**. Check the download against `SHA256SUMS.txt`.
 
-**From source:** install [Python 3.10+](https://www.python.org/downloads/windows/), then double-click `csp_plus.pyw`, or run:
+**From source:** install [Python 3.10+](https://www.python.org/downloads/windows/), then double-click `GhostLobby.pyw`, or run:
 
 ```powershell
-python csp_plus.pyw
+python GhostLobby.pyw
 ```
 
 ## How to get empty DMZ lobbies
@@ -62,8 +62,8 @@ Blocking servers with a firewall is the same as what router "geo-filters" do. No
 
 ## Remove completely
 
-- In the app: **Unblock all**, then **Apply**. Or in an admin PowerShell: `Remove-NetFirewallRule -Group CSP-Plus`
-- Delete `%LOCALAPPDATA%\CSP-Plus` (settings, server list, recordings).
+- In the app: **Unblock all**, then **Apply**. Or in an admin PowerShell: `Remove-NetFirewallRule -Group GhostLobby`
+- Delete `%LOCALAPPDATA%\GhostLobby` (settings, server list, recordings).
 
 ## Data sources
 

@@ -10,8 +10,8 @@ from __future__ import annotations
 import re
 import subprocess
 
-GROUP = "CSP-Plus"
-PREFIX = "CSP-Plus "
+GROUP = "GhostLobby"
+PREFIX = "GhostLobby "
 CHUNK = 1000  # remote addresses in one rule
 NO_WINDOW = 0x08000000
 

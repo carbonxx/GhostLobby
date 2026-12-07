@@ -22,7 +22,7 @@ jobs:
       - name: install pyinstaller
         run: python -m pip install pyinstaller==6.11.1
       - name: build exe
-        run: python -m PyInstaller --onefile --windowed --uac-admin --name APPNAME csp_plus.pyw
+        run: python -m PyInstaller --onefile --windowed --uac-admin --name GhostLobby GhostLobby.pyw
       - name: checksums
         shell: pwsh
         run: |

@@ -138,7 +138,7 @@ class RegionList:
 
 
 def _fetch(url: str, timeout: int = 30) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": "csp-plus"})
+    req = urllib.request.Request(url, headers={"User-Agent": "GhostLobby"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read()
 
