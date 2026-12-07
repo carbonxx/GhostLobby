@@ -11,6 +11,8 @@ A free, open-source Windows app that picks which server locations Call of Duty c
 - **Local time and "Quiet now"** (02:00-08:00 local) for every location.
 - **Server recorder that shows blocked attempts too.** You see every location your game tries, not only the ones that got through. Recordings are saved every 5 seconds as CSV and JSON.
 - **Crash safe.** The Windows log setting the recorder changes is restored automatically.
+- **Steam, Battle.net, Xbox app and others.** See [Platforms](#platforms).
+- **Stays up to date.** The server list refreshes weekly, and the app tells you when a new version is out. Both can be turned off in **Settings**.
 - **Safe by design.** See [Is it safe? Can I get banned?](#is-it-safe-can-i-get-banned).
 
 ## Download and start
@@ -23,6 +25,19 @@ SmartScreen may warn because the app isn't code-signed: select **More info**, th
 ```powershell
 python GhostLobby.pyw
 ```
+
+## Platforms
+
+Choose your platform at the top of the window, then select **Find game**.
+
+| Platform | How the game is found |
+|---|---|
+| Steam | Automatically, from your Steam libraries (tested) |
+| Battle.net | From the Windows list of installed programs and the usual install folders |
+| Xbox app (PC Game Pass) | From the `XboxGames` folder or the app package. The Xbox app protects its folder, so GhostLobby offers to turn on **Block for all programs** |
+| Other | Select `cod.exe` yourself |
+
+If the game isn't found, use **Select cod.exe**.
 
 ## How to get empty DMZ lobbies
 
@@ -62,15 +77,18 @@ Blocking servers with a firewall is the same as what router "geo-filters" do. No
 
 ## Remove completely
 
-- In the app: **Unblock all**, then **Apply**. Or in an admin PowerShell: `Remove-NetFirewallRule -Group GhostLobby`
+- In the app: **Settings** > **Remove all blocks**. Or in an admin PowerShell: `Remove-NetFirewallRule -Group GhostLobby`
 - Delete `%LOCALAPPDATA%\GhostLobby` (settings, server list, recordings).
 
-## Data sources
+## Credits and data sources
 
-- Base locations: `regions.json` from [CoD Server Picker](https://github.com/1ukah/cod-server-picker) (GPL-3.0), which inspired this project.
+GhostLobby is inspired by [CoD Server Picker](https://github.com/1ukah/cod-server-picker) by 1ukah (GPL-3.0). Thank you for the idea and the original location list.
+
+
+- Base locations: `regions.json` from [CoD Server Picker](https://github.com/1ukah/cod-server-picker) (GPL-3.0).
 - [Google Cloud IP ranges](https://www.gstatic.com/ipranges/cloud.json), [Azure IP ranges and service tags](https://www.microsoft.com/en-us/download/details.aspx?id=56519), [Vultr geofeed](https://geofeed.constant.com/?json).
 
-Select **Update server list** in the app to download the newest lists.
+The list refreshes weekly. To refresh it now: **Settings** > **Update server list now**.
 
 ## Build the .exe
 

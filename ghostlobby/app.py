@@ -9,12 +9,13 @@ import re
 import subprocess
 import sys
 import threading
+from datetime import datetime
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
 from tkinter import filedialog, messagebox, ttk
 from tkinter import font as tkfont
 
-from . import firewall, game, recorder, regions, zones
+from . import __version__, firewall, game, recorder, regions, update, zones
 
 APP = "GhostLobby"
 DATA = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), APP)
@@ -35,12 +36,18 @@ class Settings:
         self.game_path = ""
         self.all_programs = False
         self.seen_intro = False
+        self.platform = "Steam"
+        self.auto_update_list = True
+        self.check_app_updates = True
         try:
             with open(self.path, encoding="utf-8") as f:
                 d = json.load(f)
             self.game_path = d.get("game_path", "")
             self.all_programs = bool(d.get("all_programs", False))
             self.seen_intro = bool(d.get("seen_intro", False))
+            self.platform = d.get("platform", "Steam") if d.get("platform") in game.PLATFORMS else "Steam"
+            self.auto_update_list = bool(d.get("auto_update_list", True))
+            self.check_app_updates = bool(d.get("check_app_updates", True))
         except (OSError, ValueError):
             pass
 
@@ -48,7 +55,9 @@ class Settings:
         os.makedirs(DATA, exist_ok=True)
         with open(self.path, "w", encoding="utf-8") as f:
             json.dump({"game_path": self.game_path, "all_programs": self.all_programs,
-                       "seen_intro": self.seen_intro}, f, indent=2)
+                       "seen_intro": self.seen_intro, "platform": self.platform,
+                       "auto_update_list": self.auto_update_list,
+                       "check_app_updates": self.check_app_updates}, f, indent=2)
 
 
 class App:
@@ -73,7 +82,7 @@ class App:
         if self.admin and recorder.restore_stale(DATA):
             self.status("Restored the audit policy from an old recording.")
         if not self.settings.game_path:
-            p = game.find_steam()
+            p = game.find(self.settings.platform)
             if p:
                 self.settings.game_path = p
                 self.settings.save()
@@ -94,7 +103,11 @@ class App:
         ttk.Label(top, text="Game:").pack(side="left")
         self.path_var = tk.StringVar()
         ttk.Entry(top, textvariable=self.path_var, state="readonly").pack(side="left", fill="x", expand=True, padx=6)
-        ttk.Button(top, text="Find (Steam)", command=self.find_game).pack(side="left")
+        self.platform_var = tk.StringVar(value=self.settings.platform)
+        cb = ttk.Combobox(top, textvariable=self.platform_var, values=game.PLATFORMS, state="readonly", width=22)
+        cb.pack(side="left")
+        cb.bind("<<ComboboxSelected>>", lambda e: self.set_platform())
+        ttk.Button(top, text="Find game", command=self.find_game).pack(side="left", padx=(6, 0))
         ttk.Button(top, text="Select cod.exe", command=self.browse_game).pack(side="left", padx=(6, 0))
 
         opts = ttk.Frame(self.root, padding=(10, 6, 10, 0))
@@ -103,7 +116,7 @@ class App:
         ttk.Checkbutton(opts, text="Block for all programs (use only if blocks do not work)",
                         variable=self.all_var, command=self.toggle_all).pack(side="left")
         ttk.Button(opts, text="Help", command=self.show_help).pack(side="right")
-        ttk.Button(opts, text="Update server list", command=self.update_list).pack(side="right", padx=6)
+        ttk.Button(opts, text="Settings", command=lambda: SettingsWindow(self)).pack(side="right", padx=6)
 
         nb = ttk.Notebook(self.root)
         nb.pack(fill="both", expand=True, padx=10, pady=8)
@@ -195,6 +208,27 @@ class App:
             self.root.after(0, self._data_ready)
         locs, program = firewall.current()
         self.root.after(0, self._rules_loaded, locs, program)
+        if self.settings.check_app_updates:
+            try:
+                tag = update.newer_version()
+                if tag:
+                    self.root.after(1500, self.status_var.set,
+                                    f"GhostLobby {tag} is available. Open Settings > About to download it.")
+            except Exception:
+                pass  # offline: try again next start
+        if self.settings.auto_update_list and self._list_age_days() >= 7:
+            try:
+                self.rl = regions.update(DATA)
+                self.root.after(0, self._data_ready)
+            except Exception:
+                pass  # keep the current list
+
+    def _list_age_days(self) -> int:
+        try:
+            t = datetime.strptime(self.rl.generated, "%Y-%m-%dT%H:%M:%SZ")
+            return (datetime.utcnow() - t).days
+        except (ValueError, AttributeError):
+            return 999
 
     def _rules_loaded(self, locs, program):
         self.applied = set(locs)
@@ -353,15 +387,29 @@ class App:
         self.settings.all_programs = self.all_var.get()
         self.settings.save()
 
+    def set_platform(self):
+        self.settings.platform = self.platform_var.get()
+        self.settings.save()
+        self.find_game()
+
     def find_game(self):
-        p = game.find_steam()
-        if p:
-            self.settings.game_path = p
-            self.settings.save()
-            self.path_var.set(p)
-            self.status_var.set("Found the game in Steam.")
-        else:
-            self.status_var.set("Not found in Steam. Use 'Select cod.exe'.")
+        platform = self.settings.platform
+        if platform == "Other":
+            self.browse_game()
+            return
+        p = game.find(platform)
+        if not p:
+            self.status_var.set(f"cod.exe was not found for {platform}. Use 'Select cod.exe'.")
+            return
+        self.settings.game_path = p
+        self.settings.save()
+        self.path_var.set(p)
+        self.status_var.set(f"Found the game ({platform}).")
+        if platform.startswith("Xbox") and not self.all_var.get():
+            if messagebox.askyesno(APP, "The Xbox app protects its game folder, so blocks for cod.exe may not "
+                                        "work there.\n\nTurn on 'Block for all programs'? (Recommended for Xbox)"):
+                self.all_var.set(True)
+                self.toggle_all()
 
     def browse_game(self):
         p = filedialog.askopenfilename(title="Select cod.exe", filetypes=[("cod.exe", "cod.exe"), ("Programs", "*.exe")])
@@ -369,13 +417,6 @@ class App:
             self.settings.game_path = os.path.normpath(p)
             self.settings.save()
             self.path_var.set(self.settings.game_path)
-
-    def update_list(self):
-        def run():
-            self.rl = regions.update(DATA)
-            self.root.after(0, self._data_ready)
-            self.status(f"Server list updated: {len(self.rl.locations())} locations.")
-        self.background(run, "Downloading the server list...")
 
     def test_ping(self):
         if not self.rl:
@@ -509,6 +550,109 @@ class App:
         if self.rec and self.rec.running:
             self.rec.stop()
         self.root.destroy()
+
+
+class SettingsWindow:
+    _open = None
+
+    def __init__(self, app: "App"):
+        if SettingsWindow._open is not None and SettingsWindow._open.winfo_exists():
+            SettingsWindow._open.lift()
+            return
+        self.app = app
+        w = self.win = SettingsWindow._open = tk.Toplevel(app.root)
+        w.title(f"{APP} - settings")
+        w.resizable(False, False)
+        w.transient(app.root)
+        f = ttk.Frame(w, padding=16)
+        f.pack(fill="both")
+
+        ttk.Label(f, text="Updates", font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        self.list_var = tk.BooleanVar(value=app.settings.auto_update_list)
+        self.app_var = tk.BooleanVar(value=app.settings.check_app_updates)
+        ttk.Checkbutton(f, text="Update the server list automatically (weekly)", variable=self.list_var,
+                        command=self.save).pack(anchor="w", pady=(4, 0))
+        ttk.Checkbutton(f, text="Check for new GhostLobby versions at start", variable=self.app_var,
+                        command=self.save).pack(anchor="w", pady=(2, 0))
+        row = ttk.Frame(f)
+        row.pack(fill="x", pady=(6, 0))
+        ttk.Button(row, text="Update server list now", command=self.update_list).pack(side="left")
+        self.list_lbl = ttk.Label(row, text=self._list_text(), foreground="#666")
+        self.list_lbl.pack(side="left", padx=8)
+
+        ttk.Separator(f).pack(fill="x", pady=12)
+        ttk.Label(f, text="Fix problems", font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        row = ttk.Frame(f)
+        row.pack(fill="x", pady=(6, 0))
+        ttk.Button(row, text="Remove all blocks", command=self.remove_all).pack(side="left")
+        ttk.Label(row, text="Deletes only GhostLobby's firewall rules.", foreground="#666").pack(side="left", padx=8)
+        row = ttk.Frame(f)
+        row.pack(fill="x", pady=(6, 0))
+        ttk.Button(row, text="Reset Windows log setting", command=self.reset_audit).pack(side="left")
+        ttk.Label(row, text="Use if GhostLobby closed during a recording.", foreground="#666").pack(side="left", padx=8)
+        row = ttk.Frame(f)
+        row.pack(fill="x", pady=(6, 0))
+        ttk.Button(row, text="Open recordings folder", command=app.open_recordings).pack(side="left")
+
+        ttk.Separator(f).pack(fill="x", pady=12)
+        ttk.Label(f, text="About", font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        ttk.Label(f, text=f"GhostLobby {__version__}  -  License: GPL-3.0").pack(anchor="w", pady=(4, 0))
+        ttk.Label(f, text="Blocks Call of Duty server locations with Windows Firewall rules. "
+                          "Never touches the game.", foreground="#666", wraplength=420).pack(anchor="w", pady=(2, 0))
+        links = ttk.Frame(f)
+        links.pack(anchor="w", pady=(6, 0))
+        for text, url in (("Repository", update.REPO_URL), ("Releases", update.RELEASES_URL)):
+            l = tk.Label(links, text=text, fg="#2f6fe4", cursor="hand2", font=("Segoe UI", 10, "underline"))
+            l.pack(side="left", padx=(0, 14))
+            l.bind("<Button-1>", lambda e, u=url: os.startfile(u))
+        ttk.Button(f, text="Close", command=w.destroy).pack(anchor="e", pady=(14, 0))
+        w.bind("<Escape>", lambda e: w.destroy())
+        w.update_idletasks()
+        x = app.root.winfo_rootx() + (app.root.winfo_width() - w.winfo_width()) // 2
+        y = app.root.winfo_rooty() + (app.root.winfo_height() - w.winfo_height()) // 3
+        w.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+
+    def _list_text(self) -> str:
+        rl = self.app.rl
+        return f"{len(rl.locations())} locations, from {rl.generated[:10]}" if rl else ""
+
+    def save(self):
+        self.app.settings.auto_update_list = self.list_var.get()
+        self.app.settings.check_app_updates = self.app_var.get()
+        self.app.settings.save()
+
+    def update_list(self):
+        def run():
+            self.app.rl = regions.update(DATA)
+            self.app.root.after(0, self.app._data_ready)
+            self.app.status(f"Server list updated: {len(self.app.rl.locations())} locations.")
+            if self.win.winfo_exists():
+                self.app.root.after(0, lambda: self.list_lbl.configure(text=self._list_text()))
+        self.app.background(run, "Downloading the server list (about 30 seconds)...")
+
+    def remove_all(self):
+        if not self.app.admin:
+            messagebox.showwarning(APP, "Start GhostLobby as administrator to remove blocks.", parent=self.win)
+            return
+
+        def run():
+            firewall.clear()
+            locs, prog = firewall.current()
+            self.app.root.after(0, self.app._rules_loaded, locs, prog)
+            self.app.status("All GhostLobby blocks removed. Restart the game.")
+        self.app.background(run, "Removing blocks...")
+
+    def reset_audit(self):
+        if not self.app.admin:
+            messagebox.showwarning(APP, "Start GhostLobby as administrator to do this.", parent=self.win)
+            return
+        if self.app.rec and self.app.rec.running:
+            messagebox.showinfo(APP, "Stop the recording first.", parent=self.win)
+            return
+        restored = recorder.restore_stale(DATA)
+        if not restored:
+            recorder.disable_audit()
+        self.app.status("Windows log setting reset.")
 
 
 def main():

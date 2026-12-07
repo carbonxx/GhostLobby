@@ -44,6 +44,11 @@ def restore_stale(data_dir: str) -> bool:
     return True
 
 
+def disable_audit() -> None:
+    """Turns the connection log off (the Windows default)."""
+    _run(["auditpol", "/set", f"/subcategory:{SUBCATEGORY}", "/success:disable", "/failure:disable"])
+
+
 def _public(ip: str) -> bool:
     try:
         a = ipaddress.ip_address(ip)
