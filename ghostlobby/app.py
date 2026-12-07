@@ -12,6 +12,7 @@ import threading
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
 from tkinter import filedialog, messagebox, ttk
+from tkinter import font as tkfont
 
 from . import firewall, game, recorder, regions, zones
 
@@ -64,8 +65,8 @@ class App:
         self.busy = False
 
         root.title(f"{APP} - empty DMZ lobby finder")
-        root.geometry("900x640")
-        root.minsize(760, 480)
+        root.geometry("960x680")
+        root.minsize(800, 500)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         self._build()
 
@@ -129,11 +130,11 @@ class App:
         cols = ("time", "quiet", "ping", "state")
         self.tree = ttk.Treeview(f, columns=cols, selectmode="none")
         self.tree.heading("#0", text="Location  ([x] = blocked)")
-        for c, t, w in (("time", "Local time", 90), ("quiet", "Quiet now", 80),
-                        ("ping", "Ping", 80), ("state", "Firewall", 110)):
+        for c, t, w in (("time", "Local time", 100), ("quiet", "Quiet now", 90),
+                        ("ping", "Ping", 80), ("state", "Firewall", 120)):
             self.tree.heading(c, text=t)
             self.tree.column(c, width=w, anchor="center", stretch=False)
-        self.tree.column("#0", width=330)
+        self.tree.column("#0", width=340)
         sb = ttk.Scrollbar(f, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
@@ -156,7 +157,7 @@ class App:
         cols = ("proto", "ports", "result", "location", "program", "last")
         self.rtree = ttk.Treeview(f, columns=cols, selectmode="browse")
         self.rtree.heading("#0", text="Server IP")
-        self.rtree.column("#0", width=130)
+        self.rtree.column("#0", width=150)
         for c, t, w in (("proto", "Proto", 50), ("ports", "Ports", 110), ("result", "Result", 110),
                         ("location", "Location", 220), ("program", "Program", 110), ("last", "Last seen", 80)):
             self.rtree.heading(c, text=t)
@@ -442,30 +443,56 @@ class App:
                 msg += f"  Problem: {self.rec.error}"
             self.rec_var.set(msg)
 
-    HELP = "\n".join([
-        "Getting an empty lobby",
-        "",
-        "1. Record servers tab: Start recording, then queue for DMZ for a couple of minutes. "
-        "Stop when you're in a match.",
-        "2. Locations tab: click Empty lobby (from recording), then Apply.",
-        "3. Restart the game and queue again.",
-        "",
-        "You only need step 1 once. After that, just repeat step 2 whenever you play.",
-        "",
-        "You can close GhostLobby after Apply - the blocks stay on. "
-        "To go back to normal: Unblock all, then Apply.",
-        "",
-        "Getting \"Unable to connect to a data center\"? You blocked too much. "
-        "Allow one more location from your recording.",
-    ])
+    STEPS = [
+        ("Record once", "Open the Record servers tab and click Start recording. "
+                        "Queue for DMZ, and click Stop once you're in a match."),
+        ("Pick an empty lobby", "On the Locations tab, click Empty lobby (from recording), then Apply."),
+        ("Play", "Restart the game and queue again."),
+    ]
+    NOTES = [
+        "You only record once. Next time, just do step 2.",
+        "You can close GhostLobby after Apply. The blocks stay on until you click Unblock all, then Apply.",
+        "\"Unable to connect to a data center\"? You blocked too much. Allow one more location from your recording.",
+    ]
+
+    def show_help(self, title: str = "How to use GhostLobby"):
+        w = tk.Toplevel(self.root)
+        w.title(APP)
+        w.resizable(False, False)
+        w.transient(self.root)
+        body = tk.Frame(w, padx=20, pady=16)
+        body.pack(fill="both")
+        tk.Label(body, text=title, font=("Segoe UI", 13, "bold")).pack(anchor="w", pady=(0, 10))
+        for n, (head, text) in enumerate(self.STEPS, 1):
+            row = tk.Frame(body)
+            row.pack(fill="x", pady=(0, 8))
+            tk.Label(row, text=str(n), font=("Segoe UI", 9, "bold"), fg="white", bg="#2f6fe4",
+                     width=2).pack(side="left", anchor="n", padx=(0, 10), pady=(2, 0))
+            col = tk.Frame(row)
+            col.pack(side="left", fill="x")
+            tk.Label(col, text=head, font=("Segoe UI", 10, "bold"), anchor="w").pack(fill="x")
+            tk.Label(col, text=text, font=("Segoe UI", 10), wraplength=360, justify="left",
+                     anchor="w").pack(fill="x", pady=(2, 0))
+        ttk.Separator(body).pack(fill="x", pady=(4, 8))
+        for note in self.NOTES:
+            tk.Label(body, text=note, font=("Segoe UI", 9), fg="#555", wraplength=390, justify="left",
+                     anchor="w").pack(fill="x", pady=(0, 5))
+        btn = ttk.Button(body, text="Got it", command=w.destroy)
+        btn.pack(anchor="e", pady=(8, 0))
+        w.bind("<Return>", lambda e: w.destroy())
+        w.bind("<Escape>", lambda e: w.destroy())
+        w.update_idletasks()
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - w.winfo_width()) // 2
+        y = self.root.winfo_rooty() + (self.root.winfo_height() - w.winfo_height()) // 3
+        w.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        w.grab_set()
+        btn.focus_set()
+        return w
 
     def first_run(self):
-        messagebox.showinfo(f"Welcome to {APP}", self.HELP)
+        self.show_help("Welcome to GhostLobby")
         self.settings.seen_intro = True
         self.settings.save()
-
-    def show_help(self):
-        messagebox.showinfo(APP, self.HELP)
 
     def open_recordings(self):
         p = os.path.join(DATA, "recordings")
@@ -497,9 +524,17 @@ def main():
             return
         # The user said no to the prompt: open in view-only mode.
     root = tk.Tk()
+    style = ttk.Style()
     try:
-        ttk.Style().theme_use("vista")
+        style.theme_use("vista")
     except tk.TclError:
         pass
+    # Windows 11 body text size (Segoe UI, about 10 pt). Same layout.
+    for name in ("TkDefaultFont", "TkTextFont", "TkHeadingFont", "TkMenuFont"):
+        tkfont.nametofont(name).configure(family="Segoe UI", size=10)
+    style.configure("Treeview", rowheight=24, font=("Segoe UI", 10))
+    style.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"))
+    style.configure("TButton", padding=(8, 3))
+    style.configure("TNotebook.Tab", padding=(10, 4))
     App(root, is_admin())
     root.mainloop()
