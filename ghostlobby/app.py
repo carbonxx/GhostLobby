@@ -168,6 +168,7 @@ class App:
 
     def background(self, fn, msg: str):
         if self.busy:
+            messagebox.showinfo(APP, "Please wait: the app is still working on the last task.")
             return
         self.busy = True
         self.status_var.set(msg)
