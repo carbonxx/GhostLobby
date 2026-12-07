@@ -177,7 +177,7 @@ class Recorder:
             if time.time() - last_save > 5:
                 self.save()
                 last_save = time.time()
-            self._stop.wait(1.0)
+            self._stop.wait(2.0)
 
     def stop(self) -> str:
         self._stop.set()

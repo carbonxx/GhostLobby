@@ -33,18 +33,21 @@ class Settings:
         self.path = os.path.join(DATA, "settings.json")
         self.game_path = ""
         self.all_programs = False
+        self.seen_intro = False
         try:
             with open(self.path, encoding="utf-8") as f:
                 d = json.load(f)
             self.game_path = d.get("game_path", "")
             self.all_programs = bool(d.get("all_programs", False))
+            self.seen_intro = bool(d.get("seen_intro", False))
         except (OSError, ValueError):
             pass
 
     def save(self):
         os.makedirs(DATA, exist_ok=True)
         with open(self.path, "w", encoding="utf-8") as f:
-            json.dump({"game_path": self.game_path, "all_programs": self.all_programs}, f, indent=2)
+            json.dump({"game_path": self.game_path, "all_programs": self.all_programs,
+                       "seen_intro": self.seen_intro}, f, indent=2)
 
 
 class App:
@@ -80,6 +83,8 @@ class App:
             self._data_ready()
         self.background(self._startup, "Loading...")
         self._tick()
+        if not self.settings.seen_intro:
+            self.root.after(800, self.first_run)
 
     # ---------- layout ----------
     def _build(self):
@@ -96,7 +101,8 @@ class App:
         self.all_var = tk.BooleanVar(value=self.settings.all_programs)
         ttk.Checkbutton(opts, text="Block for all programs (use only if blocks do not work)",
                         variable=self.all_var, command=self.toggle_all).pack(side="left")
-        ttk.Button(opts, text="Update server list", command=self.update_list).pack(side="right")
+        ttk.Button(opts, text="Help", command=self.show_help).pack(side="right")
+        ttk.Button(opts, text="Update server list", command=self.update_list).pack(side="right", padx=6)
 
         nb = ttk.Notebook(self.root)
         nb.pack(fill="both", expand=True, padx=10, pady=8)
@@ -435,6 +441,31 @@ class App:
             if self.rec.error:
                 msg += f"  Problem: {self.rec.error}"
             self.rec_var.set(msg)
+
+    HELP = "\n".join([
+        "Getting an empty lobby",
+        "",
+        "1. Record servers tab: Start recording, then queue for DMZ for a couple of minutes. "
+        "Stop when you're in a match.",
+        "2. Locations tab: click Empty lobby (from recording), then Apply.",
+        "3. Restart the game and queue again.",
+        "",
+        "You only need step 1 once. After that, just repeat step 2 whenever you play.",
+        "",
+        "You can close GhostLobby after Apply - the blocks stay on. "
+        "To go back to normal: Unblock all, then Apply.",
+        "",
+        "Getting \"Unable to connect to a data center\"? You blocked too much. "
+        "Allow one more location from your recording.",
+    ])
+
+    def first_run(self):
+        messagebox.showinfo(f"Welcome to {APP}", self.HELP)
+        self.settings.seen_intro = True
+        self.settings.save()
+
+    def show_help(self):
+        messagebox.showinfo(APP, self.HELP)
 
     def open_recordings(self):
         p = os.path.join(DATA, "recordings")
