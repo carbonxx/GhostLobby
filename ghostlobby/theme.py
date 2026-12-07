@@ -31,6 +31,24 @@ def icon_path() -> str | None:
     return path if os.path.exists(path) else None
 
 
+def set_window_icon(win: tk.Misc, ico: str) -> None:
+    """Gives the window its own big and small icon (WM_SETICON). The taskbar uses these,
+    and Tk only sets a fallback icon that the Windows 11 taskbar ignores."""
+    try:
+        u = ctypes.windll.user32
+        u.LoadImageW.restype = ctypes.c_void_p
+        u.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
+        win.update_idletasks()
+        hwnd = u.GetParent(win.winfo_id())
+        for which, metric in ((1, 11), (0, 49)):  # ICON_BIG/SM_CXICON, ICON_SMALL/SM_CXSMICON
+            size = u.GetSystemMetrics(metric)
+            hicon = u.LoadImageW(None, ico, 1, size, size, 0x10)  # IMAGE_ICON, LR_LOADFROMFILE
+            if hicon:
+                u.SendMessageW(hwnd, 0x80, which, hicon)  # WM_SETICON
+    except Exception:
+        pass
+
+
 def windows_dark() -> bool:
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
@@ -82,13 +100,10 @@ class Theme:
         self._check = {k: _box(self.p, k, 22) for k in ("off", "on")}
         self._style()
         self.window(root)
-        try:  # own taskbar button and icon, also when started with pythonw
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("GhostLobby")
-        except Exception:
-            pass
         ico = icon_path()
         if ico:
-            root.iconbitmap(default=ico)  # also used by every later window
+            root.iconbitmap(default=ico)  # title bar of every window
+            set_window_icon(root, ico)    # taskbar button
 
     def window(self, win: tk.Misc) -> None:
         win.configure(bg=self.p["bg"])

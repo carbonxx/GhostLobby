@@ -1,0 +1,59 @@
+# Changelog
+
+Each `## [version]` section below becomes the text of that GitHub release.
+
+## [1.2.2]
+
+### Fixed
+
+- The taskbar button now shows the GhostLobby logo instead of a feather.
+
+## [1.2.1]
+
+### Added
+
+- New GhostLobby logo: a ghost holding a controller.
+- The logo is the icon of `GhostLobby.exe`, of the window and of the taskbar button.
+
+## [1.2.0]
+
+### Changed
+
+- Cleaner look that follows your Windows setting for light or dark mode, including a dark title bar.
+- Real check boxes in the location list. A region shows a half-filled box when only some of its locations are blocked.
+- Colored status: blocked locations in red, locations where it's night in green, unapplied changes highlighted.
+- **Apply** is now the blue button and shows how many changes are waiting, for example **Apply (3)**.
+- Grouped toolbar buttons and a status bar with the number of blocked locations and the date of the server list.
+- Help and Settings windows use the same look.
+
+## [1.1.0]
+
+### Added
+
+- Platform choice: Steam, Battle.net, Xbox app (PC Game Pass) and Other. **Find game** looks in the right place for each.
+- **Settings** window:
+  - Update the server list automatically every week, or now.
+  - Check for new GhostLobby versions at start.
+  - **Remove all blocks**, **Reset Windows log setting** and **Open recordings folder**.
+  - About: version, license and links.
+
+## [1.0.1]
+
+### Changed
+
+- Standard Windows 11 text sizes.
+- A short how-to opens on first launch only. Open it again any time with **Help**.
+- The recorder checks for new servers every 2 seconds.
+- A message tells you when a task is still running, instead of doing nothing.
+
+## [1.0.0]
+
+### Added
+
+- Block and allow Call of Duty server locations with Windows Firewall rules for `cod.exe`.
+- 86 server locations worldwide, built from the official IP lists of Google Cloud, Microsoft Azure and Vultr.
+- Local time and **Quiet now** (02:00-08:00 local) for every location.
+- **Empty lobby**: allows only the locations your game used where it's night now. **Night only**: allows every location where it's night.
+- Server recorder that also shows blocked attempts. Saves CSV and JSON every 5 seconds.
+- Restores the Windows log setting automatically if the app closes during a recording.
+- Ping test for all locations.

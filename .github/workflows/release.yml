@@ -1,6 +1,8 @@
 name: release
 
 # Push a tag like v1.0.0 to build the .exe and publish a GitHub release.
+# The release text comes from that version's section in CHANGELOG.md.
+# Run it by hand (Actions > release > Run workflow) to rewrite the text of every release from CHANGELOG.md.
 on:
   push:
     tags: ["v*"]
@@ -11,6 +13,7 @@ permissions:
 
 jobs:
   build:
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -31,10 +34,34 @@ jobs:
         with:
           name: exe
           path: dist/*
+      - name: release notes
+        if: startsWith(github.ref, 'refs/tags/')
+        run: python .github/release_notes.py ${{ github.ref_name }} > notes.md
       - name: publish release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
+          name: GhostLobby ${{ github.ref_name }}
+          body_path: notes.md
           files: |
             dist/*.exe
             dist/SHA256SUMS.txt
+
+  # Manual run only: rewrites the title and text of every existing release from CHANGELOG.md.
+  notes:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: update release texts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for tag in $(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName -q '.[].tagName'); do
+            if python3 .github/release_notes.py "$tag" > notes.md; then
+              gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --title "GhostLobby $tag" --notes-file notes.md
+              echo "updated $tag"
+            fi
+          done
