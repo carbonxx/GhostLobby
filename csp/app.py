@@ -1,0 +1,421 @@
+"""CSP-Plus window (tkinter)."""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import tkinter as tk
+from concurrent.futures import ThreadPoolExecutor
+from tkinter import filedialog, messagebox, ttk
+
+from . import firewall, game, recorder, regions, zones
+
+APP = "CSP-Plus"
+DATA = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), APP)
+NO_WINDOW = 0x08000000
+ON, OFF = "[x]", "[ ]"
+
+
+def is_admin() -> bool:
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+class Settings:
+    def __init__(self):
+        self.path = os.path.join(DATA, "settings.json")
+        self.game_path = ""
+        self.all_programs = False
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                d = json.load(f)
+            self.game_path = d.get("game_path", "")
+            self.all_programs = bool(d.get("all_programs", False))
+        except (OSError, ValueError):
+            pass
+
+    def save(self):
+        os.makedirs(DATA, exist_ok=True)
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump({"game_path": self.game_path, "all_programs": self.all_programs}, f, indent=2)
+
+
+class App:
+    def __init__(self, root: tk.Tk, admin: bool):
+        self.root = root
+        self.admin = admin
+        self.settings = Settings()
+        self.rl: regions.RegionList | None = None
+        self.lookup: regions.Lookup | None = None
+        self.applied: set[str] = set()
+        self.pending: set[str] = set()
+        self.pings: dict[str, str] = {}
+        self.rec: recorder.Recorder | None = None
+        self.busy = False
+
+        root.title(f"{APP} - CoD server picker")
+        root.geometry("900x640")
+        root.minsize(760, 480)
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self._build()
+
+        if self.admin and recorder.restore_stale(DATA):
+            self.status("Restored the audit policy from an old recording.")
+        if not self.settings.game_path:
+            p = game.find_steam()
+            if p:
+                self.settings.game_path = p
+                self.settings.save()
+        self.path_var.set(self.settings.game_path)
+
+        self.rl = regions.load(DATA)
+        if self.rl:
+            self._data_ready()
+        self.background(self._startup, "Loading...")
+        self._tick()
+
+    # ---------- layout ----------
+    def _build(self):
+        top = ttk.Frame(self.root, padding=(10, 8, 10, 0))
+        top.pack(fill="x")
+        ttk.Label(top, text="Game:").pack(side="left")
+        self.path_var = tk.StringVar()
+        ttk.Entry(top, textvariable=self.path_var, state="readonly").pack(side="left", fill="x", expand=True, padx=6)
+        ttk.Button(top, text="Find (Steam)", command=self.find_game).pack(side="left")
+        ttk.Button(top, text="Select cod.exe", command=self.browse_game).pack(side="left", padx=(6, 0))
+
+        opts = ttk.Frame(self.root, padding=(10, 6, 10, 0))
+        opts.pack(fill="x")
+        self.all_var = tk.BooleanVar(value=self.settings.all_programs)
+        ttk.Checkbutton(opts, text="Block for all programs (use only if blocks do not work)",
+                        variable=self.all_var, command=self.toggle_all).pack(side="left")
+        ttk.Button(opts, text="Update server list", command=self.update_list).pack(side="right")
+
+        nb = ttk.Notebook(self.root)
+        nb.pack(fill="both", expand=True, padx=10, pady=8)
+        nb.add(self._build_locations(nb), text="Locations")
+        nb.add(self._build_recorder(nb), text="Record servers")
+
+        self.status_var = tk.StringVar(value="" if self.admin else
+                                       "Not running as administrator: you can look, but Apply and Record do not work.")
+        ttk.Label(self.root, textvariable=self.status_var, padding=(10, 0, 10, 8)).pack(fill="x")
+
+    def _build_locations(self, parent):
+        f = ttk.Frame(parent, padding=6)
+        bar = ttk.Frame(f)
+        bar.pack(fill="x", pady=(0, 6))
+        ttk.Button(bar, text="Block all", command=self.block_all).pack(side="left")
+        ttk.Button(bar, text="Unblock all", command=self.unblock_all).pack(side="left", padx=4)
+        ttk.Button(bar, text="Allow only quiet now", command=self.allow_quiet).pack(side="left")
+        ttk.Button(bar, text="Test ping", command=self.test_ping).pack(side="left", padx=4)
+        self.apply_btn = ttk.Button(bar, text="Apply", command=self.apply)
+        self.apply_btn.pack(side="right")
+        ttk.Button(bar, text="Reset", command=self.reset).pack(side="right", padx=4)
+
+        cols = ("time", "quiet", "ping", "state")
+        self.tree = ttk.Treeview(f, columns=cols, selectmode="none")
+        self.tree.heading("#0", text="Location  ([x] = blocked)")
+        for c, t, w in (("time", "Local time", 90), ("quiet", "Quiet now", 80),
+                        ("ping", "Ping", 80), ("state", "Firewall", 110)):
+            self.tree.heading(c, text=t)
+            self.tree.column(c, width=w, anchor="center", stretch=False)
+        self.tree.column("#0", width=330)
+        sb = ttk.Scrollbar(f, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        self.tree.bind("<Button-1>", self.on_click)
+        self.tree.tag_configure("quiet", foreground="#1a7f37")
+        self.tree.tag_configure("changed", background="#fff4ce")
+        return f
+
+    def _build_recorder(self, parent):
+        f = ttk.Frame(parent, padding=6)
+        bar = ttk.Frame(f)
+        bar.pack(fill="x", pady=(0, 6))
+        self.rec_btn = ttk.Button(bar, text="Start recording", command=self.toggle_record)
+        self.rec_btn.pack(side="left")
+        ttk.Button(bar, text="Open recordings folder", command=self.open_recordings).pack(side="left", padx=6)
+        self.rec_var = tk.StringVar(value="Start the game, start the recording, then search for a match.")
+        ttk.Label(bar, textvariable=self.rec_var).pack(side="left", padx=6)
+
+        cols = ("proto", "ports", "result", "location", "program", "last")
+        self.rtree = ttk.Treeview(f, columns=cols, selectmode="browse")
+        self.rtree.heading("#0", text="Server IP")
+        self.rtree.column("#0", width=130)
+        for c, t, w in (("proto", "Proto", 50), ("ports", "Ports", 110), ("result", "Result", 110),
+                        ("location", "Location", 220), ("program", "Program", 110), ("last", "Last seen", 80)):
+            self.rtree.heading(c, text=t)
+            self.rtree.column(c, width=w, anchor="w")
+        sb = ttk.Scrollbar(f, orient="vertical", command=self.rtree.yview)
+        self.rtree.configure(yscrollcommand=sb.set)
+        self.rtree.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        self.rtree.tag_configure("blocked", foreground="#b42318")
+        return f
+
+    # ---------- helpers ----------
+    def status(self, text: str):
+        self.root.after(0, self.status_var.set, text)
+
+    def background(self, fn, msg: str):
+        if self.busy:
+            return
+        self.busy = True
+        self.status_var.set(msg)
+
+        def run():
+            try:
+                fn()
+            except Exception as ex:
+                self.status(f"Error: {ex}")
+            finally:
+                self.busy = False
+        threading.Thread(target=run, daemon=True).start()
+
+    def _startup(self):
+        if self.rl is None:
+            self.rl = regions.update(DATA)
+            self.root.after(0, self._data_ready)
+        locs, program = firewall.current()
+        self.root.after(0, self._rules_loaded, locs, program)
+
+    def _rules_loaded(self, locs, program):
+        self.applied = set(locs)
+        self.pending = set(locs)
+        if program == "" and locs:
+            self.all_var.set(True)
+        self.refresh()
+        n = len(self.applied)
+        self.status_var.set(f"{n} locations blocked." if n else "No locations blocked.")
+
+    def _data_ready(self):
+        self.lookup = regions.Lookup(self.rl)
+        self.refresh()
+
+    # ---------- location tree ----------
+    def refresh(self):
+        if not self.rl:
+            return
+        open_state = {i: self.tree.item(i, "open") for i in self.tree.get_children()}
+        self.tree.delete(*self.tree.get_children())
+        for r in self.rl.regions:
+            ids = [l.id for l in r.locations]
+            nb = sum(i in self.pending for i in ids)
+            mark = ON if nb == len(ids) and ids else OFF if nb == 0 else "[-]"
+            self.tree.insert("", "end", iid="R:" + r.id, text=f"{mark} {r.name}",
+                             values=("", "", "", f"{nb} of {len(ids)} blocked"),
+                             open=open_state.get("R:" + r.id, True))
+            for l in r.locations:
+                t = zones.local_time(l.id)
+                quiet = zones.is_quiet(l.id)
+                tags = []
+                if quiet:
+                    tags.append("quiet")
+                if (l.id in self.pending) != (l.id in self.applied):
+                    tags.append("changed")
+                state = "blocked" if l.id in self.applied else "allowed"
+                self.tree.insert("R:" + r.id, "end", iid="L:" + l.id,
+                                 text=f"{ON if l.id in self.pending else OFF} {l.name}",
+                                 values=(t.strftime("%H:%M") if t else "", "yes" if quiet else "",
+                                         self.pings.get(l.id, ""), state), tags=tags)
+        changed = self.pending != self.applied
+        self.apply_btn.configure(text="Apply *" if changed else "Apply")
+
+    def on_click(self, event):
+        if self.tree.identify_region(event.x, event.y) not in ("tree", "cell"):
+            return
+        if self.tree.identify_element(event.x, event.y).endswith("indicator"):
+            return  # expand / collapse arrow
+        iid = self.tree.identify_row(event.y)
+        if not iid or not self.rl:
+            return
+        if iid.startswith("R:"):
+            r = next(x for x in self.rl.regions if x.id == iid[2:])
+            ids = {l.id for l in r.locations}
+            if ids <= self.pending:
+                self.pending -= ids
+            else:
+                self.pending |= ids
+        else:
+            self.pending ^= {iid[2:]}
+        self.refresh()
+
+    def block_all(self):
+        if self.rl:
+            self.pending = {l.id for l in self.rl.locations()}
+            self.refresh()
+
+    def unblock_all(self):
+        self.pending = set()
+        self.refresh()
+
+    def allow_quiet(self):
+        if not self.rl:
+            return
+        quiet = {l.id for l in self.rl.locations() if zones.is_quiet(l.id)}
+        self.pending = {l.id for l in self.rl.locations()} - quiet
+        self.refresh()
+        names = ", ".join(l.name for l in self.rl.locations() if l.id in quiet) or "none"
+        self.status_var.set(f"Allowed (local night now): {names}. Select Apply.")
+
+    def reset(self):
+        self.pending = set(self.applied)
+        self.refresh()
+
+    def apply(self):
+        if not self.admin:
+            messagebox.showwarning(APP, "Start the app as administrator to change firewall rules.")
+            return
+        if not self.rl:
+            return
+        program = None if self.all_var.get() else (self.settings.game_path or None)
+        if not program and not self.all_var.get():
+            messagebox.showwarning(APP, "Select cod.exe first, or turn on 'Block for all programs'.")
+            return
+        blocks = {l.id: l.ranges for l in self.rl.locations() if l.id in self.pending}
+        if self.rl and len(blocks) == len(self.rl.locations()):
+            if not messagebox.askyesno(APP, "All locations are blocked. The game will not find a data center.\n\nApply anyway?"):
+                return
+
+        def run():
+            firewall.apply(blocks, program)
+            locs, prog = firewall.current()
+            self.root.after(0, self._rules_loaded, locs, prog)
+            self.status(f"Applied. {len(locs)} locations blocked. Restart the game if it is open.")
+        self.background(run, "Applying firewall rules...")
+
+    def toggle_all(self):
+        self.settings.all_programs = self.all_var.get()
+        self.settings.save()
+
+    def find_game(self):
+        p = game.find_steam()
+        if p:
+            self.settings.game_path = p
+            self.settings.save()
+            self.path_var.set(p)
+            self.status_var.set("Found the game in Steam.")
+        else:
+            self.status_var.set("Not found in Steam. Use 'Select cod.exe'.")
+
+    def browse_game(self):
+        p = filedialog.askopenfilename(title="Select cod.exe", filetypes=[("cod.exe", "cod.exe"), ("Programs", "*.exe")])
+        if p:
+            self.settings.game_path = os.path.normpath(p)
+            self.settings.save()
+            self.path_var.set(self.settings.game_path)
+
+    def update_list(self):
+        def run():
+            self.rl = regions.update(DATA)
+            self.root.after(0, self._data_ready)
+            self.status(f"Server list updated: {len(self.rl.locations())} locations.")
+        self.background(run, "Downloading the server list...")
+
+    def test_ping(self):
+        if not self.rl:
+            return
+
+        def ping(ip: str) -> int | None:
+            r = subprocess.run(["ping", "-n", "2", "-w", "1000", ip], capture_output=True, text=True,
+                               creationflags=NO_WINDOW, errors="replace")
+            ms = re.findall(r"[=<](\d+)\s*ms", r.stdout)
+            return min(int(x) for x in ms) if ms else None
+
+        def run():
+            locs = self.rl.locations()
+            with ThreadPoolExecutor(16) as ex:
+                for l in locs:
+                    if not l.ping_ips:
+                        self.pings[l.id] = "-"
+                results = {l.id: list(ex.map(ping, l.ping_ips)) for l in locs if l.ping_ips}
+            for lid, vals in results.items():
+                vals = [v for v in vals if v is not None]
+                self.pings[lid] = f"{min(vals)} ms" if vals else "no reply"
+            self.root.after(0, self.refresh)
+            self.status("Ping test done. '-' = no test address (Google Cloud servers do not reply to ping).")
+        self.background(run, "Testing ping...")
+
+    # ---------- recorder ----------
+    def toggle_record(self):
+        if self.rec and self.rec.running:
+            path = self.rec.stop()
+            self.rec_btn.configure(text="Start recording")
+            self.rec_var.set(f"Saved: {path}.csv")
+            self._show_rows()
+            return
+        if not self.admin:
+            messagebox.showwarning(APP, "Start the app as administrator to record.")
+            return
+        self.rec = recorder.Recorder(DATA, {game.EXE}, game.folder_hint(self.settings.game_path),
+                                     self.lookup, on_change=lambda: self.root.after(0, self._show_rows))
+        try:
+            self.rec.start()
+        except Exception as ex:
+            messagebox.showerror(APP, str(ex))
+            return
+        self.rec_btn.configure(text="Stop recording")
+        self.rec_var.set("Recording... search for a match now.")
+
+    def _show_rows(self):
+        if not self.rec:
+            return
+        rows = self.rec.rows()
+        self.rtree.delete(*self.rtree.get_children())
+        for s in rows:
+            if s["blocked"] and not s["allowed"]:
+                res, tags = f"BLOCKED x{s['blocked']}", ("blocked",)
+            elif s["blocked"]:
+                res, tags = f"both {s['allowed']}/{s['blocked']}", ("blocked",)
+            else:
+                res, tags = f"allowed x{s['allowed']}", ()
+            self.rtree.insert("", "end", text=s["ip"], tags=tags,
+                              values=(s["proto"], " ".join(s["ports"]), res, s["location"] or "unknown",
+                                      s["program"], s["last"]))
+        if self.rec.running:
+            msg = f"Recording... {len(rows)} servers."
+            if self.rec.error:
+                msg += f"  Problem: {self.rec.error}"
+            self.rec_var.set(msg)
+
+    def open_recordings(self):
+        p = os.path.join(DATA, "recordings")
+        os.makedirs(p, exist_ok=True)
+        os.startfile(p)
+
+    # ---------- misc ----------
+    def _tick(self):
+        if not self.busy:
+            self.refresh()
+        self.root.after(60_000, self._tick)
+
+    def on_close(self):
+        if self.rec and self.rec.running:
+            self.rec.stop()
+        self.root.destroy()
+
+
+def main():
+    no_admin = "--no-admin" in sys.argv
+    if not is_admin() and not no_admin:
+        exe = sys.executable.replace("python.exe", "pythonw.exe")
+        script = os.path.abspath(sys.argv[0])
+        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, f'"{script}"', None, 1)
+        if rc > 32:
+            return
+        # The user said no to the prompt: open in view-only mode.
+    root = tk.Tk()
+    try:
+        ttk.Style().theme_use("vista")
+    except tk.TclError:
+        pass
+    App(root, is_admin())
+    root.mainloop()
