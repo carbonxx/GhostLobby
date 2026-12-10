@@ -130,7 +130,7 @@ class Theme:
                     font=("Segoe UI", 9, "bold"), anchor="center", padding=(5, 0))
 
         s.configure("TButton", background=p["button"], foreground=p["text"], bordercolor=p["line"],
-                    lightcolor=p["button"], darkcolor=p["button"], padding=(8, 3), relief="flat")
+                    lightcolor=p["button"], darkcolor=p["button"], padding=(10, 3), relief="flat", width=-6)
         s.map("TButton", background=[("pressed", p["button_hover"]), ("active", p["button_hover"])],
               lightcolor=[("active", p["button_hover"])], darkcolor=[("active", p["button_hover"])])
         s.configure("Accent.TButton", background=p["accent"], foreground=p["on_accent"],

@@ -2,6 +2,22 @@
 
 Each `## [version]` section below becomes the text of that GitHub release.
 
+## [1.3.0]
+
+### Added
+
+- **Play now**: allows only your single quietest location (closest to 04:00 local time) and applies it in one click.
+- **Try next**: allows your next-quietest location, for when the game says "Unable to connect to a data center".
+- **Quiet times** tab: a 24-hour timeline, in your own time, of when each of your locations is quiet.
+- The how-to opens each time GhostLobby starts, with a **Don't show again** button. Turn it back on in **Settings**.
+- **Time format** in **Settings**: same as Windows (default), 24-hour or 12-hour. Clocks update exactly on the minute.
+- The recorder labels Steam relay pings and web connections, so they no longer show as "unknown".
+
+### Changed
+
+- **Play now** replaces **Empty lobby**. It uses every recording, not only the last one.
+- Help now says to start recording before the game, and suggests turning Squad Fill off for solo lobbies.
+
 ## [1.2.2]
 
 ### Fixed

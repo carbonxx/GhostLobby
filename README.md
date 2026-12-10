@@ -9,8 +9,10 @@ A free, open-source Windows app that picks which server locations Call of Duty c
 ## Features
 
 - **86 server locations worldwide.** It covers every region of the three cloud providers CoD uses (Google Cloud, Microsoft Azure, Vultr), built from their official IP lists. Older pickers were built from North American recordings, so for players elsewhere **Block all** leaked.
-- **Empty lobby button.** It allows only the locations your game actually uses where it's night right now.
-- **Local time and "Quiet now"** (02:00-08:00 local) for every location.
+- **Play now button.** One click allows only your single quietest location (closest to 04:00 local time) and applies it. Allowing one location at a time gives emptier lobbies than allowing several.
+- **Try next button.** Got "Unable to connect to a data center"? It allows your next-quietest location in one click.
+- **Quiet times tab.** A 24-hour timeline, in your own time, of when each of your locations is quiet.
+- **Local time and "Quiet now"** (02:00-08:00 local) for every location, in 12-hour or 24-hour format (follows Windows, or choose in **Settings**).
 - **Server recorder that shows blocked attempts too.** You see every location your game tries, not only the ones that got through. Recordings are saved every 5 seconds as CSV and JSON.
 - **Crash safe.** The Windows log setting the recorder changes is restored automatically.
 - **Steam, Battle.net, Xbox app and others.** See [Platforms](#platforms).
@@ -46,12 +48,16 @@ If the game isn't found, use **Select cod.exe**.
 The game only uses locations that are close enough to you, and that differs for every player. So first find out which locations *your* game uses:
 
 1. Select **Unblock all**, then **Apply**.
-2. Start the game and stay in the menu.
-3. On the **Record servers** tab, select **Start recording**, then search for a DMZ match. Select **Stop recording** when you're in a match, or after about 2 minutes.
-4. On the **Locations** tab, select **Empty lobby**. It allows only the locations your game used where it's night now.
-5. Select **Apply** and restart the game.
+2. On the **Record servers** tab, select **Start recording**. Do this **before** you start the game: the game checks its data centers right when it starts.
+3. Start the game and search for a DMZ match. Select **Stop recording** when you're in a match.
+4. On the **Locations** tab, select **Play now**. It allows only your quietest location and applies it.
+5. Restart the game and search again.
 
-Do this again whenever the time of day changes; every location gets quiet at a different time. If you see **"Unable to connect to a data center"**, you blocked every location your game accepts. Allow one more location from your recording.
+You only record once. Next time, just select **Play now** and restart the game. The **Quiet times** tab shows when each of your locations is quiet.
+
+If you see **"Unable to connect to a data center"**, select **Try next** to allow one more of your locations, then restart the game.
+
+**Tip for solo players:** turn **Squad Fill** off in the game before you search. DMZ has no solo-only lobbies, so a firewall can make lobbies emptier but never guarantees you're alone.
 
 ## Manual use
 
