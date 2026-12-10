@@ -9,9 +9,9 @@ A free, open-source Windows app that picks which server locations Call of Duty c
 ## Features
 
 - **86 server locations worldwide.** It covers every region of the three cloud providers CoD uses (Google Cloud, Microsoft Azure, Vultr), built from their official IP lists. Older pickers were built from North American recordings, so for players elsewhere **Block all** leaked.
-- **Green = night.** Locations where it's night right now (02:00-08:00 local) are shown in green.
+- **Green = quiet hours.** Locations in their quiet hours right now (02:00-07:00 local) are shown in green.
 - **Quiet times tab.** A 24-hour timeline, in your own time, of when each of your locations is quiet.
-- **Local time and "Quiet now"** (02:00-08:00 local) for every location, in 12-hour or 24-hour format (follows Windows, or choose in **Settings**).
+- **Local time and "Quiet now"** (02:00-07:00 local) for every location, in 12-hour or 24-hour format (follows Windows, or choose in **Settings**).
 - **Server recorder that shows blocked attempts too.** You see every location your game tries, not only the ones that got through. Recordings are saved every 5 seconds as CSV and JSON.
 - **Crash safe.** The Windows log setting the recorder changes is restored automatically.
 - **Steam, Battle.net, Xbox app and others.** See [Platforms](#platforms).
@@ -50,7 +50,7 @@ The game only uses locations that are close enough to you, and that differs for 
 2. On the **Record servers** tab, select **Start recording**. Do this **before** you start the game: the game checks its data centers right when it starts.
 3. Start the game and search for a DMZ match. Select **Stop recording** when you're in a match.
 4. Open the **Quiet times** tab. It lists the locations your game uses and when each one is quiet, in your time.
-5. On the **Locations** tab, select **Block all**, then uncheck **one** of your locations that is green (night there now). Select **Apply**.
+5. On the **Locations** tab, select **Block all**, then uncheck **one** of your locations that is green (quiet hours there now). Select **Apply**.
 6. Restart the game and search again.
 
 You only record once. Next time, just do steps 4 to 6. Allow one location at a time: with several allowed, the game picks the busiest one.

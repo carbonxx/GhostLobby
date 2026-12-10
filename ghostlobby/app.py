@@ -219,7 +219,7 @@ class App:
 
         cols = ("time", "quiet", "ping", "state")
         self.tree = ttk.Treeview(f, columns=cols, selectmode="none")
-        self.tree.heading("#0", text="Location   (checked = blocked, green = night there now)", anchor="w")
+        self.tree.heading("#0", text="Location   (checked = blocked, green = quiet hours)", anchor="w")
         for c, t, w in (("time", "Local time", 90), ("quiet", "Quiet now", 90),
                         ("ping", "Ping", 70), ("state", "Status", 150)):
             self.tree.heading(c, text=t)
@@ -265,7 +265,7 @@ class App:
         f = ttk.Frame(parent, padding=6)
         bar = ttk.Frame(f)
         bar.pack(fill="x", pady=(0, 6))
-        ttk.Label(bar, text="Green = quiet there (02:00-08:00 local), shown in your time.",
+        ttk.Label(bar, text="Green = quiet hours there (02:00-07:00 local), shown in your time.",
                   style="Muted.TLabel").pack(side="left")
         self.times_all = tk.BooleanVar(value=False)
         ttk.Checkbutton(bar, text="Show all locations", variable=self.times_all,
@@ -408,7 +408,7 @@ class App:
             self.all_var.set(True)
         self.refresh()
         n = len(self.applied)
-        self.status_var.set(f"{n} locations blocked." if n else "No locations blocked.")
+        self.status_var.set(f"{n} location{'s' if n != 1 else ''} blocked." if n else "No locations blocked.")
 
     def _data_ready(self):
         self.lookup = regions.Lookup(self.rl)
@@ -432,7 +432,7 @@ class App:
                 t = zones.local_time(l.id)
                 quiet = zones.is_quiet(l.id)
                 tags = []
-                if quiet:  # night shows green even when blocked, so it's easy to find and uncheck
+                if quiet:  # quiet hours show green even when blocked, so it's easy to find and uncheck
                     tags.append("quiet")
                 elif l.id in self.applied:
                     tags.append("blocked")
@@ -444,7 +444,7 @@ class App:
                     state = "will block" if l.id in self.pending else "will allow"
                 self.tree.insert("R:" + r.id, "end", iid="L:" + l.id, text=f"  {l.name}",
                                  image=self.theme.boxes["on" if l.id in self.pending else "off"],
-                                 values=(fmt_time(t, h24) if t else "", "night" if quiet else "",
+                                 values=(fmt_time(t, h24) if t else "", "quiet" if quiet else "",
                                          self.pings.get(l.id, ""), state), tags=tags)
         n_changed = len(self.pending ^ self.applied)
         self.apply_btn.configure(text=f"Apply ({n_changed})" if n_changed else "Apply")
@@ -524,7 +524,7 @@ class App:
             firewall.apply(blocks, program)
             locs, prog = firewall.current()
             self.root.after(0, self._rules_loaded, locs, prog)
-            self.status(f"Applied. {len(locs)} locations blocked. Restart the game if it is open.")
+            self.status(f"Applied. {len(locs)} location{'s' if len(locs) != 1 else ''} blocked. Restart the game if it is open.")
         self.background(run, "Applying firewall rules...")
 
     def toggle_all(self):
@@ -633,7 +633,7 @@ class App:
                         "Then start the game, search for DMZ, and click Stop once you're in a match."),
         ("Pick one quiet location", "Open the Quiet times tab to see which of your locations is quiet now. "
                                     "On the Locations tab, click Block all, then uncheck that one location "
-                                    "(green = night there). Click Apply."),
+                                    "(green = quiet hours there). Click Apply."),
         ("Play", "Restart the game and search again."),
     ]
     NOTES = [

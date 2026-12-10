@@ -2,6 +2,13 @@
 
 Each `## [version]` section below becomes the text of that GitHub release.
 
+## [1.3.2]
+
+### Changed
+
+- Quiet hours are now 02:00-07:00 local time (were 02:00-08:00), so a location no longer shows as quiet when its morning starts.
+- "night" is now called "quiet" in the list, with the hours shown in the list heading.
+
 ## [1.3.1]
 
 ### Changed

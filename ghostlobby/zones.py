@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 
-QUIET_START, QUIET_END = 2, 8  # local hours with the fewest players
+QUIET_START, QUIET_END = 2, 7  # local hours with the fewest players
 
 # location id prefix or id -> (standard UTC offset in hours, DST rule)
 ZONES: dict[str, tuple[float, str]] = {
