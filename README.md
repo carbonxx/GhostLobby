@@ -9,8 +9,7 @@ A free, open-source Windows app that picks which server locations Call of Duty c
 ## Features
 
 - **86 server locations worldwide.** It covers every region of the three cloud providers CoD uses (Google Cloud, Microsoft Azure, Vultr), built from their official IP lists. Older pickers were built from North American recordings, so for players elsewhere **Block all** leaked.
-- **Play now button.** One click allows only your single quietest location (closest to 04:00 local time) and applies it. Allowing one location at a time gives emptier lobbies than allowing several.
-- **Try next button.** Got "Unable to connect to a data center"? It allows your next-quietest location in one click.
+- **Green = night.** Locations where it's night right now (02:00-08:00 local) are shown in green.
 - **Quiet times tab.** A 24-hour timeline, in your own time, of when each of your locations is quiet.
 - **Local time and "Quiet now"** (02:00-08:00 local) for every location, in 12-hour or 24-hour format (follows Windows, or choose in **Settings**).
 - **Server recorder that shows blocked attempts too.** You see every location your game tries, not only the ones that got through. Recordings are saved every 5 seconds as CSV and JSON.
@@ -50,19 +49,19 @@ The game only uses locations that are close enough to you, and that differs for 
 1. Select **Unblock all**, then **Apply**.
 2. On the **Record servers** tab, select **Start recording**. Do this **before** you start the game: the game checks its data centers right when it starts.
 3. Start the game and search for a DMZ match. Select **Stop recording** when you're in a match.
-4. On the **Locations** tab, select **Play now**. It allows only your quietest location and applies it.
-5. Restart the game and search again.
+4. Open the **Quiet times** tab. It lists the locations your game uses and when each one is quiet, in your time.
+5. On the **Locations** tab, select **Block all**, then uncheck **one** of your locations that is green (night there now). Select **Apply**.
+6. Restart the game and search again.
 
-You only record once. Next time, just select **Play now** and restart the game. The **Quiet times** tab shows when each of your locations is quiet.
+You only record once. Next time, just do steps 4 to 6. Allow one location at a time: with several allowed, the game picks the busiest one.
 
-If you see **"Unable to connect to a data center"**, select **Try next** to allow one more of your locations, then restart the game.
+If you see **"Unable to connect to a data center"**, that location is too far for your game. Uncheck one more of your locations, select **Apply** and restart the game.
 
 **Tip for solo players:** turn **Squad Fill** off in the game before you search. DMZ has no solo-only lobbies, so a firewall can make lobbies emptier but never guarantees you're alone.
 
 ## Manual use
 
 - Click a location to block it (`[x]` = blocked). Click a region to toggle all of its locations.
-- **Night only:** allows every location where it's night. It may include locations too far away for your game.
 - **Apply** writes the rules (`Apply *` means there are unapplied changes). **Reset** cancels unapplied changes.
 - Don't apply changes during a match. If you block your current server, you disconnect.
 - Rules stay active after the app closes. To remove them: **Unblock all**, then **Apply**.

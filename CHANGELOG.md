@@ -2,6 +2,15 @@
 
 Each `## [version]` section below becomes the text of that GitHub release.
 
+## [1.3.1]
+
+### Changed
+
+- Simpler toolbar: **Block all**, **Unblock all**, **Test ping**, **Reset** and **Apply**.
+- Removed **Play now**, **Try next** and **Night only**. Locations where it's night are already shown in green, and the **Quiet times** tab shows when each of your locations is quiet.
+- The how-to explains how to pick one quiet location yourself.
+- **Clear recordings** in **Settings**, to remove test runs. The **Quiet times** section is now called "Locations from your recordings".
+
 ## [1.3.0]
 
 ### Added

@@ -210,23 +210,16 @@ class App:
         f = ttk.Frame(parent, padding=6)
         bar = ttk.Frame(f)
         bar.pack(fill="x", pady=(0, 6))
-        def gap():
-            ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=8, pady=3)
         ttk.Button(bar, text="Block all", command=self.block_all).pack(side="left")
         ttk.Button(bar, text="Unblock all", command=self.unblock_all).pack(side="left", padx=(4, 0))
-        gap()
-        ttk.Button(bar, text="Play now", command=self.play_now).pack(side="left")
-        ttk.Button(bar, text="Try next", command=self.try_next).pack(side="left", padx=(4, 0))
-        ttk.Button(bar, text="Night only", command=self.allow_quiet).pack(side="left", padx=(4, 0))
-        gap()
-        ttk.Button(bar, text="Test ping", command=self.test_ping).pack(side="left")
+        ttk.Button(bar, text="Test ping", command=self.test_ping).pack(side="left", padx=(4, 0))
         self.apply_btn = ttk.Button(bar, text="Apply", command=self.apply, style="Accent.TButton")
         self.apply_btn.pack(side="right")
         ttk.Button(bar, text="Reset", command=self.reset).pack(side="right", padx=4)
 
         cols = ("time", "quiet", "ping", "state")
         self.tree = ttk.Treeview(f, columns=cols, selectmode="none")
-        self.tree.heading("#0", text="Location   (checked = blocked)", anchor="w")
+        self.tree.heading("#0", text="Location   (checked = blocked, green = night there now)", anchor="w")
         for c, t, w in (("time", "Local time", 90), ("quiet", "Quiet now", 90),
                         ("ping", "Ping", 70), ("state", "Status", 150)):
             self.tree.heading(c, text=t)
@@ -318,7 +311,7 @@ class App:
         c.create_text(x1 + pad, 14, text="Quiet (your time)", anchor="w", fill=p["muted"], font=small)
 
         y = head_h
-        sections = [("Your locations (from your recordings)", mine)]
+        sections = [("Locations from your recordings", mine)]
         if rest:
             sections.append(("Other locations (your game may not reach these)", rest))
         if not mine:
@@ -439,10 +432,10 @@ class App:
                 t = zones.local_time(l.id)
                 quiet = zones.is_quiet(l.id)
                 tags = []
-                if l.id in self.applied:
-                    tags.append("blocked")
-                elif quiet:
+                if quiet:  # night shows green even when blocked, so it's easy to find and uncheck
                     tags.append("quiet")
+                elif l.id in self.applied:
+                    tags.append("blocked")
                 changed = (l.id in self.pending) != (l.id in self.applied)
                 if changed:
                     tags.append("changed")
@@ -486,31 +479,6 @@ class App:
         self.pending = set()
         self.refresh()
 
-    def allow_quiet(self):
-        if not self.rl:
-            return
-        quiet = {l.id for l in self.rl.locations() if zones.is_quiet(l.id)}
-        self.pending = {l.id for l in self.rl.locations()} - quiet
-        self.refresh()
-        names = ", ".join(l.name for l in self.rl.locations() if l.id in quiet) or "none"
-        self.status_var.set(f"Allowed (local night now): {names}. Select Apply.")
-
-    def _last_recording(self) -> list[dict]:
-        folder = os.path.join(DATA, "recordings")
-        try:
-            files = sorted(f for f in os.listdir(folder) if f.endswith(".json"))
-        except OSError:
-            return []
-        for name in reversed(files):
-            try:
-                with open(os.path.join(folder, name), encoding="utf-8") as f:
-                    rows = json.load(f).get("servers", [])
-            except (OSError, ValueError):
-                continue
-            if any(r.get("proto") == "udp" for r in rows):
-                return rows
-        return []
-
     def _my_locations(self) -> list[str]:
         """Locations the game really connected to (allowed UDP), from every recording."""
         if not self.rl:
@@ -533,54 +501,11 @@ class App:
                     found.add(by_name[r["location"]])
         return sorted(found, key=_night_distance)
 
-    def _need_recording(self):
-        messagebox.showinfo(APP, "\n".join([
-            "GhostLobby doesn't know your locations yet. Record once:", "",
-            "1. Click Unblock all, then Apply.",
-            "2. On Record servers, click Start recording.",
-            "3. Start the game and search for a DMZ match.",
-            "4. Click Stop recording once you're in a match.",
-            "5. Come back and click Play now."]))
-
-    def play_now(self):
-        """Allows only the one location (of yours) that is closest to 04:00 local time, then applies."""
-        mine = self._my_locations()
-        if not mine:
-            self._need_recording()
-            return
-        best = mine[0]
-        self.pending = {l.id for l in self.rl.locations()} - {best}
-        self.refresh()
-        self.apply(done=f"Playing on {self._where(best)}. Restart the game and search. "
-                        "Data center error? Click Try next.")
-
-    def try_next(self):
-        """Also allows the next-quietest location of yours, then applies."""
-        mine = self._my_locations()
-        if not mine:
-            self._need_recording()
-            return
-        allowed = {l.id for l in self.rl.locations()} - self.pending
-        nxt = next((i for i in mine if i not in allowed), None)
-        if nxt is None:
-            messagebox.showinfo(APP, "All the locations your game has used are allowed already.\n\n"
-                                     "Click Unblock all, then Apply, to play normally.")
-            return
-        self.pending.discard(nxt)
-        self.refresh()
-        names = ", ".join(self.rl.location(i).name for i in mine if i not in self.pending)
-        self.apply(done=f"Added {self._where(nxt)}. Allowed now: {names}. Restart the game.")
-
-    def _where(self, loc_id: str) -> str:
-        t = zones.local_time(loc_id)
-        night = ", night" if zones.is_quiet(loc_id) else ""
-        return f"{self.rl.location(loc_id).name} ({fmt_time(t, self.h24)} there{night})" if t else self.rl.location(loc_id).name
-
     def reset(self):
         self.pending = set(self.applied)
         self.refresh()
 
-    def apply(self, done: str | None = None):
+    def apply(self):
         if not self.admin:
             messagebox.showwarning(APP, "Start the app as administrator to change firewall rules.")
             return
@@ -599,7 +524,7 @@ class App:
             firewall.apply(blocks, program)
             locs, prog = firewall.current()
             self.root.after(0, self._rules_loaded, locs, prog)
-            self.status(done or f"Applied. {len(locs)} locations blocked. Restart the game if it is open.")
+            self.status(f"Applied. {len(locs)} locations blocked. Restart the game if it is open.")
         self.background(run, "Applying firewall rules...")
 
     def toggle_all(self):
@@ -706,13 +631,16 @@ class App:
     STEPS = [
         ("Record once", "On the Record servers tab, click Start recording before you start the game. "
                         "Then start the game, search for DMZ, and click Stop once you're in a match."),
-        ("Play now", "On the Locations tab, click Play now. It allows only your quietest location and applies it."),
+        ("Pick one quiet location", "Open the Quiet times tab to see which of your locations is quiet now. "
+                                    "On the Locations tab, click Block all, then uncheck that one location "
+                                    "(green = night there). Click Apply."),
         ("Play", "Restart the game and search again."),
     ]
     NOTES = [
         "You only record once. Next time, just do steps 2 and 3.",
-        "\"Unable to connect to a data center\"? Click Try next to allow one more of your locations.",
-        "The Quiet times tab shows when each of your locations is quiet, in your time.",
+        "Allow one location at a time: with several allowed, the game picks the busiest.",
+        "\"Unable to connect to a data center\"? That location is too far for your game. "
+        "Uncheck one more of your locations and click Apply.",
         "For solo lobbies, turn Squad Fill off in the game before you search.",
         "You can close GhostLobby after Apply. The blocks stay on until you click Unblock all, then Apply.",
     ]
@@ -839,6 +767,8 @@ class SettingsWindow:
         row = ttk.Frame(f)
         row.pack(fill="x", pady=(6, 0))
         ttk.Button(row, text="Open recordings folder", command=app.open_recordings).pack(side="left")
+        ttk.Button(row, text="Clear recordings", command=self.clear_recordings).pack(side="left", padx=(6, 0))
+        ttk.Label(row, text="Use after test runs, then record once again.", style="Muted.TLabel").pack(side="left", padx=8)
 
         ttk.Separator(f).pack(fill="x", pady=12)
         ttk.Label(f, text="About", style="Heading.TLabel").pack(anchor="w")
@@ -892,6 +822,29 @@ class SettingsWindow:
             self.app.root.after(0, self.app._rules_loaded, locs, prog)
             self.app.status("All GhostLobby blocks removed. Restart the game.")
         self.app.background(run, "Removing blocks...")
+
+    def clear_recordings(self):
+        if self.app.rec and self.app.rec.running:
+            messagebox.showinfo(APP, "Stop the recording first.", parent=self.win)
+            return
+        folder = os.path.join(DATA, "recordings")
+        try:
+            files = [f for f in os.listdir(folder) if f.startswith("recording-") and f.endswith((".csv", ".json"))]
+        except OSError:
+            files = []
+        if not files:
+            messagebox.showinfo(APP, "There are no recordings.", parent=self.win)
+            return
+        if not messagebox.askyesno(APP, f"Delete all {len(files) // 2 or len(files)} recordings? This can't be undone.\n\n"
+                                        "Afterwards, record once again with nothing blocked.", parent=self.win):
+            return
+        for f in files:
+            try:
+                os.remove(os.path.join(folder, f))
+            except OSError:
+                pass
+        self.app.draw_times()
+        self.app.status("Recordings deleted. Record once again with nothing blocked.")
 
     def reset_audit(self):
         if not self.app.admin:
