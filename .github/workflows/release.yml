@@ -2,10 +2,12 @@ name: release
 
 # Push a tag like v1.0.0 to build the .exe and publish a GitHub release.
 # The release text comes from that version's section in CHANGELOG.md.
-# Run it by hand (Actions > release > Run workflow) to rewrite the text of every release from CHANGELOG.md.
+# When CHANGELOG.md changes on main (or on a manual run), the text of every release is rewritten from it.
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths: ["CHANGELOG.md"]
   workflow_dispatch:
 
 permissions:
@@ -47,9 +49,9 @@ jobs:
             dist/*.exe
             dist/SHA256SUMS.txt
 
-  # Manual run only: rewrites the title and text of every existing release from CHANGELOG.md.
+  # Rewrites the title and text of every existing release from CHANGELOG.md.
   notes:
-    if: github.event_name == 'workflow_dispatch'
+    if: "!startsWith(github.ref, 'refs/tags/')"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

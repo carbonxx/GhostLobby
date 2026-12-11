@@ -1,6 +1,6 @@
 # Changelog
 
-Each `## [version]` section below becomes the text of that GitHub release.
+All notable changes to GhostLobby. Each `## [version]` section is also the text of that GitHub release.
 
 ## [1.4.0]
 
