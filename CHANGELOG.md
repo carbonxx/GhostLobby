@@ -2,6 +2,18 @@
 
 Each `## [version]` section below becomes the text of that GitHub release.
 
+## [1.4.0]
+
+### Changed
+
+- The server list is now built only from the official IP lists of Google Cloud, Microsoft Azure and Vultr, with GhostLobby's own location table. It no longer downloads a base list from another project.
+- IPv6 ranges are included for every location.
+- Test ping uses Vultr's official speed test servers.
+
+### Added
+
+- Provider regions that are newer than your GhostLobby version go into **Other > New provider regions**, so **Block all** still blocks them.
+
 ## [1.3.2]
 
 ### Changed

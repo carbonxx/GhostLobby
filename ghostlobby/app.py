@@ -583,7 +583,7 @@ class App:
                 vals = [v for v in vals if v is not None]
                 self.pings[lid] = f"{min(vals)} ms" if vals else "no reply"
             self.root.after(0, self.refresh)
-            self.status("Ping test done. '-' = no test address (Google Cloud servers do not reply to ping).")
+            self.status("Ping test done. '-' = no Vultr test server at that location.")
         self.background(run, "Testing ping...")
 
     # ---------- recorder ----------

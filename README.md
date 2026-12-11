@@ -8,7 +8,7 @@ A free, open-source Windows app that picks which server locations Call of Duty c
 
 ## Features
 
-- **86 server locations worldwide.** It covers every region of the three cloud providers CoD uses (Google Cloud, Microsoft Azure, Vultr), built from their official IP lists. Older pickers were built from North American recordings, so for players elsewhere **Block all** leaked.
+- **86 server locations worldwide.** It covers every region of the three cloud providers CoD uses (Google Cloud, Microsoft Azure, Vultr), built from their official IP lists. Every provider region is covered, so **Block all** doesn't leak wherever you live.
 - **Green = quiet hours.** Locations in their quiet hours right now (02:00-07:00 local) are shown in green.
 - **Quiet times tab.** A 24-hour timeline, in your own time, of when each of your locations is quiet.
 - **Local time and "Quiet now"** (02:00-07:00 local) for every location, in 12-hour or 24-hour format (follows Windows, or choose in **Settings**).
@@ -80,20 +80,19 @@ Blocking servers with a firewall is the same as what router "geo-filters" do. No
 
 - The app can only **remove** locations. It can't make the game accept a location that's too far from you.
 - A VPN or a third-party firewall can route game traffic around Windows Firewall.
-- Google Cloud servers don't answer ping, so they show `-` in the ping test.
+- Only locations with a Vultr data center can be ping tested. The others show `-`.
 
 ## Remove completely
 
 - In the app: **Settings** > **Remove all blocks**. Or in an admin PowerShell: `Remove-NetFirewallRule -Group GhostLobby`
 - Delete `%LOCALAPPDATA%\GhostLobby` (settings, server list, recordings).
 
-## Credits and data sources
+## Data sources
 
-GhostLobby is inspired by [CoD Server Picker](https://github.com/1ukah/cod-server-picker) by 1ukah (GPL-3.0). Thank you for the idea and the original location list.
+The server list is built only from the providers' official lists:
 
-
-- Base locations: `regions.json` from [CoD Server Picker](https://github.com/1ukah/cod-server-picker) (GPL-3.0).
 - [Google Cloud IP ranges](https://www.gstatic.com/ipranges/cloud.json), [Azure IP ranges and service tags](https://www.microsoft.com/en-us/download/details.aspx?id=56519), [Vultr geofeed](https://geofeed.constant.com/?json).
+- Test ping uses Vultr's official speed test servers. Google Cloud and Azure servers don't answer ping, so those show `-`.
 
 The list refreshes weekly. To refresh it now: **Settings** > **Update server list now**.
 
