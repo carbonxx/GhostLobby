@@ -21,7 +21,7 @@ A free, open-source Windows app that picks which server locations Call of Duty c
 ## Download and start
 
 **Easiest:** download the `.exe` from the [Releases](../../releases) page and run it. Windows asks for administrator rights; select **Yes**.
-SmartScreen may warn because the app isn't code-signed: select **More info**, then **Run anyway**. Check the download against `SHA256SUMS.txt`.
+SmartScreen may warn because the app isn't code-signed: select **More info**, then **Run anyway**. To make sure the file is genuine, run `Get-FileHash GhostLobby.exe` in PowerShell and compare the result with `GhostLobby.exe.sha256` on the release page.
 
 **From source:** install [Python 3.10+](https://www.python.org/downloads/windows/), then double-click `GhostLobby.pyw`, or run:
 
@@ -98,7 +98,7 @@ The list refreshes weekly. To refresh it now: **Settings** > **Update server lis
 
 ## Build the .exe
 
-Push a tag like `v1.0.0`. The GitHub Actions workflow builds the `.exe` with PyInstaller and publishes a release with checksums.
+Push a tag like `v1.0.0`. The GitHub Actions workflow builds the `.exe` with PyInstaller and publishes a release with the file's SHA-256 hash.
 
 ## License
 

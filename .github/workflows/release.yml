@@ -2,12 +2,12 @@ name: release
 
 # Push a tag like v1.0.0 to build the .exe and publish a GitHub release.
 # The release text comes from that version's section in CHANGELOG.md.
-# When CHANGELOG.md changes on main (or on a manual run), the text of every release is rewritten from it.
+# When CHANGELOG.md or the notes script changes on main (or on a manual run), every release text is rewritten.
 on:
   push:
     tags: ["v*"]
     branches: [main]
-    paths: ["CHANGELOG.md"]
+    paths: ["CHANGELOG.md", ".github/release_notes.py"]
   workflow_dispatch:
 
 permissions:
@@ -28,10 +28,11 @@ jobs:
         run: python -m pip install pyinstaller==6.11.1
       - name: build exe
         run: python -m PyInstaller --onefile --windowed --uac-admin --icon assets/icon.ico --add-data "assets/icon.ico;assets" --name GhostLobby GhostLobby.pyw
-      - name: checksums
+      - name: file hash
         shell: pwsh
         run: |
-          Get-FileHash dist\*.exe -Algorithm SHA256 | ForEach-Object { "{0} *{1}" -f $_.Hash.ToLower(), (Split-Path $_.Path -Leaf) } | Set-Content dist\SHA256SUMS.txt
+          $h = Get-FileHash dist\GhostLobby.exe -Algorithm SHA256
+          "{0}  GhostLobby.exe" -f $h.Hash.ToLower() | Set-Content dist\GhostLobby.exe.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: exe
@@ -47,7 +48,7 @@ jobs:
           body_path: notes.md
           files: |
             dist/*.exe
-            dist/SHA256SUMS.txt
+            dist/GhostLobby.exe.sha256
 
   # Rewrites the title and text of every existing release from CHANGELOG.md.
   notes:
@@ -62,6 +63,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for tag in $(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName -q '.[].tagName'); do
+            # Older releases: rename the hash file to GhostLobby.exe.sha256.
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' | grep -qx SHA256SUMS.txt; then
+              rm -f SHA256SUMS.txt
+              gh release download "$tag" --repo "$GITHUB_REPOSITORY" -p SHA256SUMS.txt
+              awk '{sub(/^\*/, "", $2); print $1 "  " $2}' SHA256SUMS.txt > GhostLobby.exe.sha256
+              gh release upload "$tag" GhostLobby.exe.sha256 --repo "$GITHUB_REPOSITORY" --clobber
+              gh release delete-asset "$tag" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" -y
+            fi
             if python3 .github/release_notes.py "$tag" > notes.md; then
               gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --title "GhostLobby $tag" --notes-file notes.md
               echo "updated $tag"
