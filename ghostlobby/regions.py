@@ -1,8 +1,10 @@
 """Server location list, for players in every region.
 
-GhostLobby builds its list only from the official IP lists of the three cloud providers that
-Call of Duty uses: Google Cloud, Microsoft Azure and Vultr. Each provider region is assigned
-to a city below, so every region is covered and "Block all" doesn't leak.
+GhostLobby builds its list straight from the networks that host Call of Duty servers:
+- Google Cloud, Microsoft Azure, Amazon AWS and Vultr, from the IP lists they publish.
+- i3D.net and Servers.com, from public routing data (RIPEstat). Only the country is known there,
+  so they go to that country's main city.
+Each provider region is assigned to a city below, so "Block all" doesn't leak.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ import json
 import os
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import re
@@ -20,6 +23,13 @@ GCP_URL = "https://www.gstatic.com/ipranges/cloud.json"
 VULTR_URL = "https://geofeed.constant.com/?json"
 # Microsoft publishes the Azure list each week under a new file name (the date).
 AZURE_URL = "https://download.microsoft.com/download/7/1/D/71D86715-5596-4529-9B13-DA13A5DE5B63/ServiceTags_Public_{date}.json"
+
+AWS_URL = "https://ip-ranges.amazonaws.com/ip-ranges.json"
+RIPE_URL = "https://stat.ripe.net/data/{call}/data.json?resource=AS{asn}"
+HOSTS = {"i3d": 49544, "servers": 7979}  # game server hosts without a published list
+SOURCES = {"gcp": "Google Cloud", "azure": "Azure", "vultr": "Vultr", "aws": "Amazon AWS",
+           "i3d": "i3D.net", "servers": "Servers.com"}
+FORMAT = 2  # raise when SOURCES or the locations change, so the app rebuilds a saved list
 
 REGIONS = [
     ('us-east', 'US East'),
@@ -39,7 +49,7 @@ REGIONS = [
 # Location id -> (region id, name, country)
 LOCATIONS = {
     # Other
-    'new-regions': ('other', 'New provider regions', ''),
+    'new-regions': ('other', 'New or unknown places', ''),
     # US East
     'us-virginia': ('us-east', 'Virginia', 'US'),
     'us-new-jersey': ('us-east', 'New Jersey', 'US'),
@@ -57,6 +67,8 @@ LOCATIONS = {
     'us-dallas': ('us-central', 'Dallas', 'US'),
     'ca-toronto': ('us-central', 'Toronto', 'CA'),
     'us-azure-other': ('us-central', 'US (other Azure regions)', 'US'),
+    'us-unknown': ('us-central', 'US (city not known)', 'US'),
+    'ca-unknown': ('us-central', 'Canada (city not known)', 'CA'),
     'mx-queretaro': ('us-central', 'Queretaro', 'MX'),
     'us-san-antonio': ('us-central', 'San Antonio', 'US'),
     'us-central2': ('us-central', 'US Central (us-central2)', 'US'),
@@ -69,6 +81,8 @@ LOCATIONS = {
     'us-phoenix': ('us-west', 'Phoenix', 'US'),
     'us-salt-lake-city': ('us-west', 'Salt Lake City', 'US'),
     'us-wyoming': ('us-west', 'Wyoming', 'US'),
+    'ca-calgary': ('us-west', 'Calgary', 'CA'),
+    'us-denver': ('us-west', 'Denver', 'US'),
     'us-oregon': ('us-west', 'Oregon', 'US'),
     'us-las-vegas': ('us-west', 'Las Vegas', 'US'),
     'us-west8': ('us-west', 'US West (us-west8)', 'US'),
@@ -78,6 +92,7 @@ LOCATIONS = {
     'cl-santiago': ('south-america', 'Santiago', 'CL'),
     'br-northeast': ('south-america', 'Brazil Northeast', 'BR'),
     'br-rio': ('south-america', 'Rio de Janeiro', 'BR'),
+    'ar-buenos-aires': ('south-america', 'Buenos Aires', 'AR'),
     # Europe West
     'gb-london': ('eu-west', 'London', 'GB'),
     'fr-paris': ('eu-west', 'Paris', 'FR'),
@@ -97,6 +112,10 @@ LOCATIONS = {
     'de-berlin': ('eu-central', 'Berlin', 'DE'),
     'ch-geneva': ('eu-central', 'Geneva', 'CH'),
     'it-turin': ('eu-central', 'Turin', 'IT'),
+    'lu-luxembourg': ('eu-central', 'Luxembourg', 'LU'),
+    'ro-bucharest': ('eu-central', 'Bucharest', 'RO'),
+    'bg-sofia': ('eu-central', 'Sofia', 'BG'),
+    'ua-kyiv': ('eu-central', 'Kyiv', 'UA'),
     'eu-west15': ('eu-central', 'Europe (europe-west15)', 'EU'),
     # Europe North
     'fi-finland': ('eu-north', 'Finland', 'FI'),
@@ -108,6 +127,7 @@ LOCATIONS = {
     'qa-doha': ('middle-east', 'Doha', 'QA'),
     'sa-dammam': ('middle-east', 'Dammam', 'SA'),
     'il-tel-aviv': ('middle-east', 'Tel Aviv', 'IL'),
+    'bh-bahrain': ('middle-east', 'Bahrain', 'BH'),
     'ae-abu-dhabi': ('middle-east', 'Abu Dhabi', 'AE'),
     'ae-dubai': ('middle-east', 'Dubai', 'AE'),
     # Africa
@@ -259,6 +279,45 @@ PROVIDERS = {
     'azure:westus': 'us-bay-area',
     'azure:westus2': 'us-seattle',
     'azure:westus3': 'us-phoenix',
+    # Amazon AWS
+    'aws:us-east-1': 'us-virginia',
+    'aws:us-east-2': 'us-ohio',
+    'aws:us-west-1': 'us-bay-area',
+    'aws:us-west-2': 'us-oregon',
+    'aws:us-south-1': 'us-dallas',
+    'aws:ca-central-1': 'ca-montreal',
+    'aws:ca-west-1': 'ca-calgary',
+    'aws:mx-central-1': 'mx-queretaro',
+    'aws:sa-east-1': 'br-sao-paulo',
+    'aws:sa-west-1': 'cl-santiago',
+    'aws:eu-west-1': 'ie-ireland',
+    'aws:eu-west-2': 'gb-london',
+    'aws:eu-west-3': 'fr-paris',
+    'aws:eu-central-1': 'de-frankfurt',
+    'aws:eu-central-2': 'ch-zurich',
+    'aws:eu-south-1': 'it-milan',
+    'aws:eu-south-2': 'es-madrid',
+    'aws:eu-north-1': 'se-sweden',
+    'aws:eusc-de-east-1': 'de-berlin',
+    'aws:il-central-1': 'il-tel-aviv',
+    'aws:me-west-1': 'il-tel-aviv',
+    'aws:me-south-1': 'bh-bahrain',
+    'aws:me-central-1': 'ae-dubai',
+    'aws:af-south-1': 'za-cape-town',
+    'aws:ap-northeast-1': 'jp-tokyo',
+    'aws:ap-northeast-2': 'kr-seoul',
+    'aws:ap-northeast-3': 'jp-osaka',
+    'aws:ap-east-1': 'hk-hong-kong',
+    'aws:ap-east-2': 'tw-taiwan',
+    'aws:ap-south-1': 'in-mumbai',
+    'aws:ap-south-2': 'in-hyderabad',
+    'aws:ap-southeast-1': 'sg-singapore',
+    'aws:ap-southeast-2': 'au-sydney',
+    'aws:ap-southeast-3': 'id-jakarta',
+    'aws:ap-southeast-4': 'au-melbourne',
+    'aws:ap-southeast-5': 'my-kuala-lumpur',
+    'aws:ap-southeast-6': 'nz-auckland',
+    'aws:ap-southeast-7': 'th-bangkok',
     # Vultr (country-city from its geofeed)
     'vultr:au-alexandria': 'au-sydney',
     'vultr:au-port-melbourne': 'au-melbourne',
@@ -301,12 +360,41 @@ PROVIDERS = {
 }
 
 
+# Amazon's small sites in other cities: airport code in the group name (us-west-2-lax-1) -> location.
+AWS_CITIES = {
+    'atl': 'us-atlanta', 'chi': 'us-chicago', 'dfw': 'us-dallas',
+    'mci': 'us-kansas-city', 'mia': 'us-miami', 'msp': 'us-minneapolis',
+    'nyc': 'us-new-jersey', 'qro': 'mx-queretaro', 'scl': 'cl-santiago',
+    'bue': 'ar-buenos-aires', 'den': 'us-denver', 'hnl': 'us-honolulu',
+    'las': 'us-las-vegas', 'lax': 'us-los-angeles', 'phx': 'us-phoenix',
+    'sea': 'us-seattle', 'sfo': 'us-bay-area', 'waw': 'pl-warsaw',
+    'ber': 'de-berlin', 'cph': 'dk-copenhagen', 'hel': 'fi-finland',
+    'man': 'gb-manchester', 'akl': 'nz-auckland', 'bkk': 'th-bangkok',
+    'tpe': 'tw-taiwan', 'del': 'in-delhi',
+}
+
+# Country -> location, for hosts where only the country is known.
+COUNTRY_CITY = {
+    'US': 'us-unknown', 'CA': 'ca-unknown', 'NL': 'nl-amsterdam', 'DE': 'de-frankfurt',
+    'FR': 'fr-paris', 'GB': 'gb-london', 'LU': 'lu-luxembourg', 'ES': 'es-madrid',
+    'IT': 'it-milan', 'PL': 'pl-warsaw', 'SE': 'se-sweden', 'FI': 'fi-finland',
+    'RO': 'ro-bucharest', 'BG': 'bg-sofia', 'UA': 'ua-kyiv', 'BE': 'be-belgium',
+    'CH': 'ch-zurich', 'AT': 'at-vienna', 'IE': 'ie-ireland', 'DK': 'dk-copenhagen',
+    'NO': 'no-oslo', 'BR': 'br-sao-paulo', 'CL': 'cl-santiago', 'AR': 'ar-buenos-aires',
+    'MX': 'mx-queretaro', 'AE': 'ae-dubai', 'IL': 'il-tel-aviv', 'ZA': 'za-johannesburg',
+    'JP': 'jp-tokyo', 'KR': 'kr-seoul', 'HK': 'hk-hong-kong', 'SG': 'sg-singapore',
+    'TW': 'tw-taiwan', 'IN': 'in-mumbai', 'ID': 'id-jakarta', 'TH': 'th-bangkok',
+    'MY': 'my-kuala-lumpur', 'AU': 'au-sydney', 'NZ': 'nz-auckland',
+}
+
+
 # Azure regions with no public city (new, test or staging): grouped in one location.
 AZURE_OTHER = "us-azure-other"
-# Google Cloud or Vultr regions that are newer than this version of the list.
+# Regions that are newer than this version of the list, and hosts with no known country.
 NEW_REGIONS = "new-regions"
 
-# Vultr's official speed test servers, used by Test ping. Google Cloud and Azure have none.
+# Test servers for Test ping: Vultr's official speed test servers (ping), and for other places
+# Amazon's public service address there (time to open a connection). Google and Azure have none.
 PING = {
     "us-new-jersey": "nj-us", "us-chicago": "il-us", "us-atlanta": "ga-us", "us-miami": "fl-us",
     "us-dallas": "tx-us", "us-seattle": "wa-us", "us-los-angeles": "lax-ca-us", "us-bay-area": "sjo-ca-us",
@@ -317,6 +405,23 @@ PING = {
     "in-delhi": "del-in", "in-bangalore": "blr-in", "sg-singapore": "sgp", "jp-tokyo": "hnd-jp",
     "jp-osaka": "osk-jp", "kr-seoul": "sel-kor", "au-sydney": "syd-au", "au-melbourne": "mel-au",
 }
+
+
+PING_AWS = {
+    "us-virginia": "us-east-1", "us-ohio": "us-east-2", "us-oregon": "us-west-2", "ca-montreal": "ca-central-1",
+    "ca-calgary": "ca-west-1", "ie-ireland": "eu-west-1", "ch-zurich": "eu-central-2", "it-milan": "eu-south-1",
+    "bh-bahrain": "me-south-1", "ae-dubai": "me-central-1", "za-cape-town": "af-south-1",
+    "hk-hong-kong": "ap-east-1", "tw-taiwan": "ap-east-2", "in-hyderabad": "ap-south-2",
+    "id-jakarta": "ap-southeast-3", "my-kuala-lumpur": "ap-southeast-5", "nz-auckland": "ap-southeast-6",
+    "th-bangkok": "ap-southeast-7",
+}
+
+
+def ping_hosts(loc_id: str) -> list[str]:
+    """Test servers of a location. "tcp:" means: time a connection instead of a ping."""
+    if loc_id in PING:
+        return [f"{PING[loc_id]}-ping.vultr.com"]
+    return [f"tcp:ec2.{PING_AWS[loc_id]}.amazonaws.com"] if loc_id in PING_AWS else []
 
 
 @dataclass
@@ -342,6 +447,8 @@ class RegionList:
     generated: str
     regions: list[Region]
     scopes: dict[str, list[str]]  # every provider region -> ranges, for lookups
+    missing: list[str] = field(default_factory=list)  # providers that couldn't be downloaded
+    outdated: bool = False  # saved by an older GhostLobby: download it again
 
     def locations(self) -> list[Location]:
         return [l for r in self.regions for l in r.locations]
@@ -354,6 +461,76 @@ def _fetch(url: str, timeout: int = 30) -> bytes:
     req = urllib.request.Request(url, headers={"User-Agent": "GhostLobby"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read()
+
+
+def _host_scopes(name: str) -> dict[str, list[str]]:
+    """Ranges of a game server host by country, from public routing data."""
+    asn = HOSTS[name]
+    announced = [p["prefix"] for p in json.loads(
+        _fetch(RIPE_URL.format(call="announced-prefixes", asn=asn), 60))["data"]["prefixes"]]
+    out: dict[str, set[str]] = {}
+    placed = []
+    for res in json.loads(_fetch(RIPE_URL.format(call="maxmind-geo-lite-announced-by-as", asn=asn), 60)
+                          )["data"]["located_resources"]:
+        for loc in res["locations"]:
+            if loc["country"] in COUNTRY_CITY:
+                out.setdefault(f"{name}:{loc['country'].lower()}", set()).update(loc["resources"])
+                placed += loc["resources"]
+    rest = _subtract(announced, placed)  # no known country: still blocked by "Block all"
+    if rest:
+        out[f"{name}:unknown"] = set(rest)
+    if not announced:
+        raise ValueError(f"no ranges for {name}")
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def _subtract(ranges: list[str], remove: list[str]) -> list[str]:
+    """The addresses in ranges that are not in remove."""
+    out = []
+    for v in (4, 6):
+        spans = [[(int(n.network_address), int(n.broadcast_address)) for n in ipaddress.collapse_addresses(
+            x for x in (ipaddress.ip_network(r, strict=False) for r in lst) if x.version == v)]
+            for lst in (ranges, remove)]
+        addr = ipaddress.IPv4Address if v == 4 else ipaddress.IPv6Address
+        for lo, hi in spans[0]:
+            for a, b in spans[1]:
+                if b < lo or a > hi:
+                    continue
+                if a > lo:
+                    out += ipaddress.summarize_address_range(addr(lo), addr(a - 1))
+                lo = b + 1
+                if lo > hi:
+                    break
+            if lo <= hi:
+                out += ipaddress.summarize_address_range(addr(lo), addr(hi))
+    return [str(n) for n in out]
+
+
+def _aws_scopes(aws: dict) -> dict[str, list[str]]:
+    """Amazon's rentable servers (EC2) by region. US government and China regions are left out."""
+    out: dict[str, set[str]] = {}
+    for p in aws.get("prefixes", []) + aws.get("ipv6_prefixes", []):
+        region = p["region"]
+        if p["service"] != "EC2" or region == "GLOBAL" or region.startswith(("us-gov", "cn-")):
+            continue
+        city = next((c for c in p["network_border_group"][len(region):].split("-") if c in AWS_CITIES), "")
+        key = f"aws:{region}" + (f"-{city}" if city else "")
+        out.setdefault(key, set()).add(p.get("ip_prefix") or p["ipv6_prefix"])
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def _target(key: str) -> str:
+    """The location id of a provider region."""
+    if key in PROVIDERS:
+        return PROVIDERS[key]
+    prov, _, region = key.partition(":")
+    if prov == "azure":
+        return AZURE_OTHER
+    if prov == "aws":
+        return AWS_CITIES.get(region.rsplit("-", 1)[-1], NEW_REGIONS)
+    if prov in HOSTS:
+        return COUNTRY_CITY.get(region.upper(), NEW_REGIONS)
+    return NEW_REGIONS  # a region newer than this version: still blocked by "Block all"
 
 
 def provider_scopes(gcp: dict | None, azure: dict | None, vultr: dict | None) -> dict[str, list[str]]:
@@ -378,13 +555,9 @@ def build(scopes: dict[str, list[str]]) -> dict:
     """Puts every provider region into its location. Returns the saved list format."""
     locs: dict[str, dict] = {}
     for key in sorted(scopes):
-        target = PROVIDERS.get(key)
-        if target is None and key.startswith("azure:"):
-            target = AZURE_OTHER
-        if target is None:
-            if key == "gcp:global":
-                continue  # Google's worldwide services, not game servers
-            target = NEW_REGIONS  # a region newer than this version: still blocked by "Block all"
+        if key == "gcp:global":
+            continue  # Google's worldwide services, not game servers
+        target = _target(key)
         loc = locs.setdefault(target, {"providers": [], "ranges": set()})
         loc["providers"].append(key)
         loc["ranges"].update(scopes[key])
@@ -396,9 +569,10 @@ def build(scopes: dict[str, list[str]]) -> dict:
                 continue
             items.append({"id": loc_id, "name": name, "country": country,
                           "providers": locs[loc_id]["providers"], "ranges": sorted(locs[loc_id]["ranges"]),
-                          "pingIps": [f"{PING[loc_id]}-ping.vultr.com"] if loc_id in PING else []})
+                          "pingIps": ping_hosts(loc_id)})
         regions.append({"id": region_id, "name": region_name, "locations": items})
     return {
+        "format": FORMAT,
         "generated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "regions": regions,
         "scopes": scopes,
@@ -417,20 +591,46 @@ def _fetch_azure() -> dict | None:
 
 
 def update(data_dir: str) -> RegionList:
-    """Downloads all lists, merges them and saves the result in data_dir."""
-    gcp = json.loads(_fetch(GCP_URL))
-    try:
-        vultr = json.loads(_fetch(VULTR_URL))
-    except (OSError, ValueError):
-        vultr = None
-    try:
-        azure = _fetch_azure()
-    except (OSError, ValueError):
-        azure = None
-    merged = build(provider_scopes(gcp, azure, vultr))
-    merged["sources"] = {"gcp": True, "azure": azure is not None, "vultr": vultr is not None}
-    os.makedirs(data_dir, exist_ok=True)
+    """Downloads all lists at the same time, merges them and saves the result in data_dir.
+
+    If a provider can't be reached, its ranges from the saved list stay in use."""
     path = os.path.join(data_dir, "regions.json")
+    jobs = {
+        "gcp": lambda: provider_scopes(json.loads(_fetch(GCP_URL)), None, None),
+        "azure": lambda: provider_scopes(None, _fetch_azure(), None),
+        "vultr": lambda: provider_scopes(None, None, json.loads(_fetch(VULTR_URL))),
+        "aws": lambda: _aws_scopes(json.loads(_fetch(AWS_URL, 60))),
+        **{h: lambda h=h: _host_scopes(h) for h in HOSTS},
+    }
+
+    def run(name: str) -> dict[str, list[str]]:
+        for _ in range(2):
+            try:
+                return jobs[name]()
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        return {}
+
+    with ThreadPoolExecutor(len(jobs)) as ex:
+        results = dict(zip(jobs, ex.map(run, jobs)))
+    if not any(results.values()):
+        raise OSError("The server list can't be downloaded. Check your internet connection.")
+    try:
+        with open(path, encoding="utf-8") as f:
+            old = json.load(f).get("scopes", {})
+    except (OSError, ValueError):
+        old = {}
+    scopes: dict[str, list[str]] = {}
+    missing = []
+    for name, found in results.items():
+        if not found:
+            found = {k: v for k, v in old.items() if k.startswith(name + ":")}
+            if not found:
+                missing.append(SOURCES[name])
+        scopes.update(found)
+    merged = build(scopes)
+    merged["missing"] = missing
+    os.makedirs(data_dir, exist_ok=True)
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         json.dump(merged, f)
     os.replace(path + ".tmp", path)
@@ -456,11 +656,12 @@ def parse(d: dict) -> RegionList:
                 for l in r["locations"] if l.get("ranges")]
         if locs:  # "Other" is empty unless a provider added a region
             regions.append(Region(r["id"], r["name"], locs))
-    return RegionList(d.get("generated", ""), regions, d.get("scopes", {}))
+    return RegionList(d.get("generated", ""), regions, d.get("scopes", {}), d.get("missing", []),
+                      d.get("format") != FORMAT)
 
 
 class Lookup:
-    """Finds the location (or the Google Cloud region) of an IPv4 address."""
+    """Finds the location (or the provider region) of an IPv4 address."""
 
     def __init__(self, rl: RegionList):
         entries = []
@@ -470,10 +671,9 @@ class Lookup:
                 if n.version == 4:
                     entries.append((int(n.network_address), int(n.broadcast_address), loc.name))
         n_locs = len(entries)
-        names = {"gcp": "Google Cloud", "azure": "Azure", "vultr": "Vultr"}
         for scope, ranges in rl.scopes.items():
             prov, _, reg = scope.partition(":")
-            label = "Google global service" if scope == "gcp:global" else f"{names.get(prov, prov)} {reg}"
+            label = "Google global service" if scope == "gcp:global" else f"{SOURCES.get(prov, prov)} {reg}"
             for r in ranges:
                 n = ipaddress.ip_network(r, strict=False)
                 entries.append((int(n.network_address), int(n.broadcast_address), label))

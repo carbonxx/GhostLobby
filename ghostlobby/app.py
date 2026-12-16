@@ -6,15 +6,18 @@ import ctypes
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import threading
-from datetime import datetime, timedelta, timezone
+import time
+import zlib
+from datetime import datetime
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
 from tkinter import filedialog, messagebox, ttk
 
-from . import __version__, firewall, game, recorder, regions, theme, update, zones
+from . import __version__, firewall, game, recorder, regions, theme, update, views, zones
 
 APP = "GhostLobby"
 DATA = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), APP)
@@ -37,28 +40,13 @@ def _night_distance(loc_id: str) -> float:
     return min(d, 24 - d)
 
 
-def quiet_ranges(loc_id: str, day_start: datetime) -> list[tuple[int, int]]:
-    """Quiet periods of a location during the user's day, as (start, end) in half hours 0-48."""
-    slots = [bool(zones.is_quiet(loc_id, (day_start + timedelta(minutes=30 * i)).astimezone(timezone.utc)))
-             for i in range(48)]
-    out, i = [], 0
-    while i < 48:
-        if slots[i]:
-            j = i
-            while j < 48 and slots[j]:
-                j += 1
-            out.append((i, j))
-            i = j
-        else:
-            i += 1
-    return out
-
-
 def _unknown_label(row: dict) -> str:
     """Explains common connections that are not Call of Duty game servers."""
     ports = [int(p) for p in row.get("ports", []) if str(p).isdigit()]
     if row.get("proto") == "udp" and ports and all(27000 <= p <= 27200 for p in ports):
         return "Steam relay (not a game server)"
+    if row.get("ip", "").startswith("104.") and 16 <= int(row["ip"].split(".")[1]) <= 31:  # 104.16.0.0/12
+        return "Cloudflare (not a game server)"
     if row.get("proto") == "tcp" and ports and all(p in (80, 443) for p in ports):
         return "web (not a game server)"
     return "unknown"
@@ -83,18 +71,41 @@ def fmt_time(t: datetime, h24: bool) -> str:
     return t.strftime("%I:%M %p").lstrip("0")
 
 
-def fmt_hour(h: int, h24: bool) -> str:
-    """Short label for a whole hour on the timeline scale."""
-    if h24:
-        return f"{h:02d}"
-    h %= 24
-    return f"{h % 12 or 12}{'am' if h < 12 else 'pm'}"
+COUNTRIES = {
+    "US": "United States", "CA": "Canada", "MX": "Mexico", "BR": "Brazil", "CL": "Chile", "AR": "Argentina",
+    "GB": "United Kingdom", "FR": "France", "BE": "Belgium", "NL": "Netherlands", "ES": "Spain", "IE": "Ireland",
+    "DE": "Germany", "CH": "Switzerland", "IT": "Italy", "PL": "Poland", "AT": "Austria", "LU": "Luxembourg",
+    "RO": "Romania", "BG": "Bulgaria", "UA": "Ukraine", "FI": "Finland", "SE": "Sweden", "DK": "Denmark",
+    "NO": "Norway", "QA": "Qatar", "SA": "Saudi Arabia", "IL": "Israel", "AE": "UAE", "BH": "Bahrain",
+    "ZA": "South Africa", "JP": "Japan", "KR": "South Korea", "HK": "Hong Kong", "SG": "Singapore",
+    "IN": "India", "ID": "Indonesia", "MY": "Malaysia", "TW": "Taiwan", "TH": "Thailand", "AU": "Australia",
+    "NZ": "New Zealand",
+}
 
 
-def _hhmm(slot: int, h24: bool = True) -> str:
-    slot %= 48
-    t = datetime(2000, 1, 1, slot // 2, 30 * (slot % 2))
-    return fmt_time(t, h24)
+def _place(l: regions.Location) -> str:
+    """Country next to the name, unless the name already says it."""
+    country = COUNTRIES.get(l.country, l.country)
+    return "" if country == l.name or l.name.startswith(("US ", "Canada ")) else country
+
+
+def ping_ms(host: str) -> int | None:
+    """Best round trip in ms. "tcp:" hosts don't answer pings, so a connection is timed there."""
+    if host.startswith("tcp:"):
+        times = []
+        try:
+            addr = socket.getaddrinfo(host[4:], 443, socket.AF_INET, socket.SOCK_STREAM)[0][4]
+            for _ in range(3):
+                t = time.perf_counter()
+                with socket.create_connection(addr, timeout=1.5):
+                    times.append(time.perf_counter() - t)
+        except OSError:
+            pass
+        return max(round(min(times) * 1000), 1) if times else None
+    r = subprocess.run(["ping", "-n", "3", "-w", "1000", host], capture_output=True, text=True,
+                       creationflags=NO_WINDOW, errors="replace")
+    ms = re.findall(r"[=<](\d+)\s*ms", r.stdout)
+    return min(int(x) for x in ms) if ms else None
 
 
 class Settings:
@@ -104,6 +115,8 @@ class Settings:
         self.all_programs = False
         self.help_at_start = True
         self.time_format = "windows"
+        self.unfinished: list[str] | None = None  # blocks of an Apply that has not finished
+        self.applied_list = 0  # checksum of the addresses that were applied
         self.platform = "Steam"
         self.auto_update_list = True
         self.check_app_updates = True
@@ -113,6 +126,8 @@ class Settings:
             self.game_path = d.get("game_path", "")
             self.all_programs = bool(d.get("all_programs", False))
             self.help_at_start = bool(d.get("help_at_start", True))
+            self.unfinished = d.get("unfinished")
+            self.applied_list = d.get("applied_list", 0)
             self.time_format = d.get("time_format", "windows") if d.get("time_format") in TIME_FORMATS else "windows"
             self.platform = d.get("platform", "Steam") if d.get("platform") in game.PLATFORMS else "Steam"
             self.auto_update_list = bool(d.get("auto_update_list", True))
@@ -124,7 +139,8 @@ class Settings:
         os.makedirs(DATA, exist_ok=True)
         with open(self.path, "w", encoding="utf-8") as f:
             json.dump({"game_path": self.game_path, "all_programs": self.all_programs,
-                       "help_at_start": self.help_at_start, "time_format": self.time_format, "platform": self.platform,
+                       "help_at_start": self.help_at_start, "time_format": self.time_format,
+                       "unfinished": self.unfinished, "applied_list": self.applied_list, "platform": self.platform,
                        "auto_update_list": self.auto_update_list,
                        "check_app_updates": self.check_app_updates}, f, indent=2)
 
@@ -138,16 +154,25 @@ class App:
         self.lookup: regions.Lookup | None = None
         self.applied: set[str] = set()
         self.pending: set[str] = set()
+        self.applied_program: str | None = None
+        self.mine: list[str] | None = None  # locations from recordings, read when needed
+        self._sums = 0  # checksum of the blocked addresses in the current server list
+        self.view = "all"  # what the sidebar has selected
+        self.page = "locations"
         self.pings: dict[str, str] = {}
         self.rec: recorder.Recorder | None = None
         self.busy = False
+        self.writing = False  # firewall rules are being written
+        self.closing = False  # close the window when writing is done
         self.theme = getattr(root, "_gl_theme", None) or theme.Theme(root)
         root._gl_theme = self.theme
         self.pal = self.theme.p
 
-        root.title(f"{APP} - empty DMZ lobby finder")
-        root.geometry("960x680")
-        root.minsize(800, 500)
+        root.title(APP)
+        px = self.theme.px
+        w, h = min(px(1120), root.winfo_screenwidth() - px(40)), min(px(740), root.winfo_screenheight() - px(100))
+        root.geometry(f"{w}x{h}+{(root.winfo_screenwidth() - w) // 2}+{max((root.winfo_screenheight() - h) // 2 - px(30), 0)}")
+        root.minsize(min(px(980), w), min(px(600), h))
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         self._build()
 
@@ -166,187 +191,122 @@ class App:
         self.background(self._startup, "Loading...")
         self._tick()
         if self.settings.help_at_start:
-            self.root.after(800, lambda: self.show_help("Welcome to GhostLobby", at_start=True))
+            self.root.after(800, lambda: self.show_help("Welcome to GhostLobby"))
 
     # ---------- layout ----------
     def _build(self):
-        top = ttk.Frame(self.root, padding=(10, 8, 10, 0))
-        top.pack(fill="x")
-        ttk.Label(top, text="Game:").pack(side="left")
-        self.path_var = tk.StringVar()
-        ttk.Entry(top, textvariable=self.path_var, state="readonly").pack(side="left", fill="x", expand=True, padx=6)
-        self.platform_var = tk.StringVar(value=self.settings.platform)
-        cb = ttk.Combobox(top, textvariable=self.platform_var, values=game.PLATFORMS, state="readonly", width=22)
-        cb.pack(side="left")
-        cb.bind("<<ComboboxSelected>>", lambda e: self.set_platform())
-        ttk.Button(top, text="Find game", command=self.find_game).pack(side="left", padx=(6, 0))
-        ttk.Button(top, text="Select cod.exe", command=self.browse_game).pack(side="left", padx=(6, 0))
+        px = self.theme.px
+        self.side = views.Sidebar(self.root, self.theme, self.select)
+        self.side.pack(side="left", fill="y")
 
-        opts = ttk.Frame(self.root, padding=(10, 6, 10, 0))
-        opts.pack(fill="x")
-        self.all_var = tk.BooleanVar(value=self.settings.all_programs)
-        ttk.Checkbutton(opts, text="Block for all programs (use only if blocks do not work)",
-                        variable=self.all_var, command=self.toggle_all).pack(side="left")
-        ttk.Button(opts, text="Help", command=self.show_help).pack(side="right")
-        ttk.Button(opts, text="Settings", command=lambda: SettingsWindow(self)).pack(side="right", padx=6)
-
-        nb = ttk.Notebook(self.root)
-        nb.pack(fill="both", expand=True, padx=10, pady=8)
-        nb.add(self._build_locations(nb), text="Locations")
-        nb.add(self._build_recorder(nb), text="Record servers")
-        nb.add(self._build_times(nb), text="Quiet times")
-        nb.bind("<<NotebookTabChanged>>", lambda e: self.draw_times())
-
-        self.status_var = tk.StringVar(value="" if self.admin else
-                                       "Not running as administrator: you can look, but Apply and Record do not work.")
-        ttk.Separator(self.root).pack(fill="x")
-        bottom = ttk.Frame(self.root, padding=(10, 5, 10, 6))
-        bottom.pack(fill="x")
-        ttk.Label(bottom, textvariable=self.status_var).pack(side="left")
-        self.info_var = tk.StringVar()
-        ttk.Label(bottom, textvariable=self.info_var, style="Muted.TLabel").pack(side="right")
-
-    def _build_locations(self, parent):
-        f = ttk.Frame(parent, padding=6)
-        bar = ttk.Frame(f)
-        bar.pack(fill="x", pady=(0, 6))
-        ttk.Button(bar, text="Block all", command=self.block_all).pack(side="left")
-        ttk.Button(bar, text="Unblock all", command=self.unblock_all).pack(side="left", padx=(4, 0))
-        ttk.Button(bar, text="Test ping", command=self.test_ping).pack(side="left", padx=(4, 0))
-        self.apply_btn = ttk.Button(bar, text="Apply", command=self.apply, style="Accent.TButton")
+        dock = ttk.Frame(self.root, style="Dock.TFrame", padding=(px(20), px(12)))
+        dock.pack(side="bottom", fill="x")
+        self.apply_btn = ttk.Button(dock, text="Apply", command=self.apply, style="Dock.Accent.TButton")
         self.apply_btn.pack(side="right")
-        ttk.Button(bar, text="Reset", command=self.reset).pack(side="right", padx=4)
+        self.reset_btn = ttk.Button(dock, text="Reset", command=self.reset, style="Dock.TButton")
+        self.reset_btn.pack(side="right", padx=px(8))
+        self.info_var = tk.StringVar()
+        texts = ttk.Frame(dock, style="Dock.TFrame", height=px(44))
+        texts.pack(side="left", fill="x", expand=True)
+        ttk.Label(texts, textvariable=self.info_var, style="Dock.TLabel").pack(anchor="w")
+        self.status_var = tk.StringVar(value="" if self.admin else
+                                       "Not running as administrator: you can look, but Apply and Recorder don't work.")
+        line = ttk.Label(texts, textvariable=self.status_var, style="DockMuted.TLabel")
 
-        cols = ("time", "quiet", "ping", "state")
-        self.tree = ttk.Treeview(f, columns=cols, selectmode="none")
-        self.tree.heading("#0", text="Location   (checked = blocked, green = quiet hours)", anchor="w")
-        for c, t, w in (("time", "Local time", 90), ("quiet", "Quiet now", 90),
-                        ("ping", "Ping", 70), ("state", "Status", 150)):
-            self.tree.heading(c, text=t)
-            self.tree.column(c, width=w, anchor="center", stretch=False)
-        self.tree.column("#0", width=340)
-        sb = ttk.Scrollbar(f, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=sb.set)
-        self.tree.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        self.tree.bind("<Button-1>", self.on_click)
-        self.tree.tag_configure("region", font=("Segoe UI", 10, "bold"))
-        self.tree.tag_configure("blocked", foreground=self.pal["blocked"])
-        self.tree.tag_configure("quiet", foreground=self.pal["quiet"])
-        self.tree.tag_configure("changed", background=self.pal["changed"])
+        def show_status(*_):  # no empty line when there's nothing to say
+            if self.status_var.get():
+                line.pack(anchor="w")
+            else:
+                line.pack_forget()
+        self.status_var.trace_add("write", show_status)
+        show_status()
+
+        self.pages = {"locations": self._build_locations(), "recorder": self._build_recorder(),
+                      "settings": SettingsPage(self)}
+        self.pages["locations"].pack(fill="both", expand=True)
+        self.root.bind("<Control-f>", lambda e: self.find_entry.focus_set())
+
+    def _page(self, title: str = "", text: str = "") -> tuple[ttk.Frame, ttk.Frame, tk.StringVar, tk.StringVar]:
+        """An empty page with a title, a line of text and room for buttons on the right."""
+        px = self.theme.px
+        f = ttk.Frame(self.root)
+        top = ttk.Frame(f, padding=(px(20), px(18), px(20), px(10)))
+        top.pack(fill="x")
+        title_var, text_var = tk.StringVar(value=title), tk.StringVar(value=text)
+        f.title_var = title_var  # a label loses its text when nothing else holds the variable
+        ttk.Label(top, textvariable=title_var, style="Title.TLabel").grid(row=0, column=0, sticky="w")
+        bar = ttk.Frame(top)
+        bar.grid(row=0, column=1, sticky="e")
+        ttk.Label(top, textvariable=text_var, style="Muted.TLabel").grid(
+            row=1, column=0, columnspan=2, sticky="w", pady=(px(2), 0))
+        top.columnconfigure(0, weight=1)
+        return f, bar, title_var, text_var
+
+    def _build_locations(self):
+        px = self.theme.px
+        f, bar, self.title_var, self.sub_var = self._page()
+        self.find_var = tk.StringVar()
+        self.find_var.trace_add("write", lambda *a: self.refresh(keep=False))
+        ttk.Label(bar, text="Find", style="Muted.TLabel").pack(side="left", padx=(0, px(6)))
+        self.find_entry = ttk.Entry(bar, textvariable=self.find_var, width=16)
+        self.find_entry.pack(side="left", padx=(0, px(12)))
+        self.find_entry.bind("<Escape>", lambda e: self.find_var.set(""))
+        ttk.Button(bar, text="Test ping", command=self.test_ping).pack(side="left")
+        ttk.Button(bar, text="Block all", command=self.block_all).pack(side="left", padx=px(6))
+        ttk.Button(bar, text="Unblock all", command=self.unblock_all).pack(side="left")
+        self.list = views.LocationList(f, self.theme, self.toggle, self.toggle_section)
+        self.list.pack(fill="both", expand=True)
         return f
 
-    def _build_recorder(self, parent):
-        f = ttk.Frame(parent, padding=6)
-        bar = ttk.Frame(f)
-        bar.pack(fill="x", pady=(0, 6))
-        self.rec_btn = ttk.Button(bar, text="Start recording", command=self.toggle_record)
+    def _build_recorder(self):
+        px = self.theme.px
+        f, bar, _, self.rec_var = self._page(
+            "Recorder", "Start recording first. Then start the game and search for a match.")
+        ttk.Button(bar, text="Open folder", command=self.open_recordings).pack(side="left", padx=px(8))
+        self.rec_btn = ttk.Button(bar, text="Start recording", command=self.toggle_record, style="Accent.TButton")
         self.rec_btn.pack(side="left")
-        ttk.Button(bar, text="Open recordings folder", command=self.open_recordings).pack(side="left", padx=6)
-        self.rec_var = tk.StringVar(value="Start recording first, then start the game and search for a match.")
-        ttk.Label(bar, textvariable=self.rec_var).pack(side="left", padx=6)
 
-        cols = ("proto", "ports", "result", "location", "program", "last")
-        self.rtree = ttk.Treeview(f, columns=cols, selectmode="browse")
-        self.rtree.heading("#0", text="Server IP")
-        self.rtree.column("#0", width=150)
-        for c, t, w in (("proto", "Proto", 50), ("ports", "Ports", 110), ("result", "Result", 110),
-                        ("location", "Location", 220), ("program", "Program", 110), ("last", "Last seen", 80)):
-            self.rtree.heading(c, text=t)
-            self.rtree.column(c, width=w, anchor="w")
-        sb = ttk.Scrollbar(f, orient="vertical", command=self.rtree.yview)
+        box = ttk.Frame(f, padding=(px(14), 0, px(4), 0))
+        box.pack(fill="both", expand=True)
+        cols = ("location", "result", "proto", "ports", "program", "last")
+        self.rtree = ttk.Treeview(box, columns=cols, selectmode="browse")
+        self.rtree.heading("#0", text="Server IP", anchor="w")
+        self.rtree.column("#0", width=px(150))
+        for c, t, w in (("location", "Location", 230), ("result", "Result", 110), ("proto", "Type", 50),
+                        ("ports", "Ports", 110), ("program", "Program", 100), ("last", "Last seen", 80)):
+            self.rtree.heading(c, text=t, anchor="w")
+            self.rtree.column(c, width=px(w), anchor="w")
+        sb = views.Scrollbar(box, orient="vertical", command=self.rtree.yview)
         self.rtree.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y", padx=px(4))
         self.rtree.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
         self.rtree.tag_configure("blocked", foreground=self.pal["blocked"])
         return f
 
-    def _build_times(self, parent):
-        f = ttk.Frame(parent, padding=6)
-        bar = ttk.Frame(f)
-        bar.pack(fill="x", pady=(0, 6))
-        ttk.Label(bar, text="Green = quiet hours there (02:00-07:00 local), shown in your time.",
-                  style="Muted.TLabel").pack(side="left")
-        self.times_all = tk.BooleanVar(value=False)
-        ttk.Checkbutton(bar, text="Show all locations", variable=self.times_all,
-                        command=self.draw_times).pack(side="right")
-        box = ttk.Frame(f)
-        box.pack(fill="both", expand=True)
-        self.times = tk.Canvas(box, background=self.pal["surface"], highlightthickness=1,
-                               highlightbackground=self.pal["line"], bd=0)
-        sb = ttk.Scrollbar(box, orient="vertical", command=self.times.yview)
-        self.times.configure(yscrollcommand=sb.set)
-        self.times.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        self.times.bind("<Configure>", lambda e: self.draw_times())
-        self.times.bind("<MouseWheel>", lambda e: self.times.yview_scroll(-e.delta // 120, "units"))
-        return f
-
-    def draw_times(self):
-        c = getattr(self, "times", None)
-        if c is None or not self.rl:
+    # ---------- sidebar ----------
+    def select(self, item: str):
+        if item == "help":
+            self.show_help()
             return
-        p = self.pal
-        c.delete("all")
-        w = max(c.winfo_width(), 600)
-        name_w, range_w, pad, row_h, head_h = 210, 190, 12, 30, 44
-        x0, x1 = name_w, w - range_w - pad
-        now = datetime.now().astimezone()
-        day = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        mine = self._my_locations()
-        if self.times_all.get():
-            rest = sorted((l.id for l in self.rl.locations() if l.id not in mine), key=_night_distance)
-        else:
-            rest = []
-        font, bold, small = ("Segoe UI", 10), ("Segoe UI", 10, "bold"), ("Segoe UI", 9)
-        h24 = self.h24
+        page = item if item in ("recorder", "settings") else "locations"
+        if page != self.page:
+            self.pages[self.page].pack_forget()
+            self.pages[page].pack(fill="both", expand=True)
+            self.page = page
+        if page == "locations":
+            self.view = item
+            if self.find_var.get():
+                self.find_var.set("")
+        self.refresh(keep=False)
 
-        # Hour scale.
-        c.create_text(pad, 14, text="Your time", anchor="w", fill=p["muted"], font=small)
-        for h in range(0, 25, 3):
-            x = x0 + (x1 - x0) * h / 24
-            if h < 24:  # the end of the day has no label, so it doesn't touch the column heading
-                c.create_text(x, 14, text=fmt_hour(h, h24), fill=p["muted"], font=small)
-            c.create_line(x, 26, x, 30, fill=p["line"])
-        c.create_text(x1 + pad, 14, text="Quiet (your time)", anchor="w", fill=p["muted"], font=small)
-
-        y = head_h
-        sections = [("Locations from your recordings", mine)]
-        if rest:
-            sections.append(("Other locations (your game may not reach these)", rest))
-        if not mine:
-            c.create_text(pad, y + 10, anchor="w", fill=p["text"], font=font,
-                          text="No locations yet: record once on the Record servers tab.")
-            y += row_h
-        for title, ids in sections:
-            if not ids:
-                continue
-            c.create_text(pad, y + 10, text=title, anchor="w", fill=p["muted"], font=("Segoe UI", 9, "bold"))
-            y += 26
-            for lid in ids:
-                quiet = zones.is_quiet(lid)
-                mid = y + row_h / 2
-                c.create_text(pad, mid, text=self.rl.location(lid).name, anchor="w",
-                              fill=p["quiet"] if quiet else p["text"], font=bold if quiet else font)
-                c.create_rectangle(x0, mid - 5, x1, mid + 5, fill=p["heading"], outline=p["line"])
-                ranges = quiet_ranges(lid, day)
-                for a, b in ranges:
-                    c.create_rectangle(x0 + (x1 - x0) * a / 48, mid - 5, x0 + (x1 - x0) * b / 48, mid + 5,
-                                       fill=p["quiet"], outline="")
-                # Join a period that runs over midnight into one label.
-                if len(ranges) >= 2 and ranges[0][0] == 0 and ranges[-1][1] == 48:
-                    labels = [(ranges[-1][0], ranges[0][1])] + ranges[1:-1]
-                else:
-                    labels = ranges
-                text = ", ".join(f"{_hhmm(a, h24)}-{_hhmm(b, h24)}" for a, b in labels) or "-"
-                c.create_text(x1 + pad, mid, text=text, anchor="w", fill=p["text"], font=font)
-                y += row_h
-            y += 8
-        # Now line.
-        xn = x0 + (x1 - x0) * (now.hour * 60 + now.minute) / 1440
-        c.create_line(xn, 30, xn, y, fill=p["accent"], width=2)
-        c.create_text(xn, 36, text=f"now {fmt_time(now, h24)}", fill=p["accent"], font=("Segoe UI", 8, "bold"), anchor="n")
-        c.configure(scrollregion=(0, 0, w, y + 6))
+    def _draw_side(self, quiet: list[str], mine: list[str]):
+        item = views.Item
+        top = [item("all", "All locations", str(len(self.rl.locations())) if self.rl else ""),
+               item("quiet", "Quiet now", str(len(quiet)) if quiet else ""),
+               item("mine", "From recordings", str(len(mine)) if mine else "")]
+        bottom = [item("recorder", "Recorder", "on" if self.rec and self.rec.running else ""),
+                  item("settings", "Settings"), item("help", "Help")]
+        self.side.show(top, bottom, self.view if self.page == "locations" else self.page)
 
     # ---------- helpers ----------
     @property
@@ -375,24 +335,35 @@ class App:
 
     def _startup(self):
         if self.rl is None:
-            self.rl = regions.update(DATA)
-            self.root.after(0, self._data_ready)
+            self.status("Downloading the server list (about 30 seconds)...")
+            self._download()
         locs, program = firewall.current()
         self.root.after(0, self._rules_loaded, locs, program)
+        self.root.after(0, self._check_unfinished)
         if self.settings.check_app_updates:
             try:
                 tag = update.newer_version()
                 if tag:
                     self.root.after(1500, self.status_var.set,
-                                    f"GhostLobby {tag} is available. Open Settings > About to download it.")
+                                    f"GhostLobby {tag} is available. Open Settings to download it.")
             except Exception:
                 pass  # offline: try again next start
-        if self.settings.auto_update_list and self._list_age_days() >= 7:
+        if self.rl.outdated or (self.settings.auto_update_list and self._list_age_days() >= 7):
             try:
-                self.rl = regions.update(DATA)
-                self.root.after(0, self._data_ready)
+                self.status("Updating the server list...")
+                self._download()
+                self.status("Server list updated.")
             except Exception:
-                pass  # keep the current list
+                self.status("The server list couldn't be updated. GhostLobby tries again at the next start.")
+
+    def _download(self):
+        """Gets a new server list. Runs in the background."""
+        rl = regions.update(DATA)
+        self.rl = rl
+        self.root.after(0, self._data_ready)
+        if rl.missing:
+            self.root.after(500, self.status_var.set, f"Server list incomplete: {', '.join(rl.missing)} couldn't be "
+                                                      "reached. Update it again in Settings.")
 
     def _list_age_days(self) -> int:
         try:
@@ -403,80 +374,168 @@ class App:
 
     def _rules_loaded(self, locs, program):
         self.applied = set(locs)
+        self.applied_program = program
+        self._sums = self._checksum(self.applied)
         self.pending = set(locs)
         if program == "" and locs:
             self.all_var.set(True)
+        self.status_var.set("" if self.settings.game_path or self.all_var.get() else
+                            "The game wasn't found. Choose cod.exe in Settings.")
+        self.refresh()
+
+    def _check_unfinished(self):
+        """The last Apply was cut off (PC shut down, app ended): some locations may still be open."""
+        wanted = self.settings.unfinished
+        if wanted is None or not self.rl:
+            return
+        self.pending = set(wanted) & {l.id for l in self.rl.locations()}
+        self.refresh()
+        messagebox.showwarning(APP, "The last Apply didn't finish, so some locations may not be blocked.\n\n"
+                                    "Your choices are selected again. Click Apply.")
+
+    def _checksum(self, ids: set[str]) -> int:
+        if not self.rl:
+            return 0
+        return zlib.crc32(json.dumps([sorted(l.ranges) for l in self.rl.locations() if l.id in ids]).encode())
+
+    def _needs_apply(self) -> bool:
+        """The blocks in Windows are older than the server list or the game path in Settings."""
+        if not self.applied or not self.rl:
+            return False
+        program = "" if self.all_var.get() else self.settings.game_path
+        return (self.settings.applied_list != self._sums
+                or (self.applied_program or "").lower() != (program or "").lower())
+
+    def write_rules(self, blocks: dict[str, list[str]], program: str | None, msg: str, done: str):
+        """Writes the rules in the background. The window stays open until all of them are written."""
+        if not self.busy:
+            self.writing = True
+            self._draw_dock()
+            self.settings.unfinished = sorted(blocks)
+            self.settings.save()
+
+        def run():
+            error, state = "", None
+            try:
+                firewall.apply(blocks, program)
+            except Exception as ex:
+                error = str(ex) or type(ex).__name__
+            try:
+                state = firewall.current()
+                if blocks and not error and not firewall.is_on():
+                    error = ("Windows Firewall is turned off, so the blocks do nothing. Turn it on in Windows "
+                             "Security > Firewall & network protection. An antivirus may have turned it off.")
+            except Exception as ex:
+                error = error or str(ex)
+            self.root.after(0, self._rules_written, set(blocks), state, error, done)
+        self.background(run, msg)
+
+    def _rules_written(self, wanted: set[str], state, error: str, done: str):
+        self.writing = False
+        if state:
+            self._rules_loaded(*state)
+        if not error and self.applied != wanted:
+            error = "Windows Firewall doesn't show all the blocks."
+        if error:
+            self.closing = False
+            self.pending = wanted
+            self.refresh()
+            self.status_var.set("Apply failed: some blocks are not active. Click Apply again.")
+            messagebox.showerror(APP, f"Some or all blocks are not active.\n\n{error}\n\nThen click Apply again.")
+            return
+        self.settings.unfinished = None
+        self.settings.applied_list = self._sums
+        self.settings.save()
         self.refresh()
         n = len(self.applied)
-        self.status_var.set(f"{n} location{'s' if n != 1 else ''} blocked." if n else "No locations blocked.")
+        self.status_var.set(done.format(n=f"{n} location{'s' if n != 1 else ''}"))
+        if self.closing:
+            self.on_close()
 
     def _data_ready(self):
         self.lookup = regions.Lookup(self.rl)
+        self.mine = None
+        self._sums = self._checksum(self.applied)
         self.refresh()
 
-    # ---------- location tree ----------
-    def refresh(self):
+    # ---------- location list ----------
+    def refresh(self, keep: bool = True):
+        """Draws the sidebar, the list and the bottom bar. keep: stay at the same scroll position."""
         if not self.rl:
+            self._draw_side([], [])
             return
-        open_state = {i: self.tree.item(i, "open") for i in self.tree.get_children()}
-        self.tree.delete(*self.tree.get_children())
+        if self.mine is None:
+            self.mine = self._my_locations()
         h24 = self.h24
-        for r in self.rl.regions:
-            ids = [l.id for l in r.locations]
-            nb = sum(i in self.pending for i in ids)
-            box = "on" if nb == len(ids) and ids else "off" if nb == 0 else "part"
-            self.tree.insert("", "end", iid="R:" + r.id, text=f"  {r.name}", image=self.theme.boxes[box],
-                             values=("", "", "", f"{nb} of {len(ids)} blocked"), tags=("region",),
-                             open=open_state.get("R:" + r.id, True))
-            for l in r.locations:
-                t = zones.local_time(l.id)
-                quiet = zones.is_quiet(l.id)
-                tags = []
-                if quiet:  # quiet hours show green even when blocked, so it's easy to find and uncheck
-                    tags.append("quiet")
-                elif l.id in self.applied:
-                    tags.append("blocked")
-                changed = (l.id in self.pending) != (l.id in self.applied)
-                if changed:
-                    tags.append("changed")
-                state = "blocked" if l.id in self.applied else "allowed"
-                if changed:
-                    state = "will block" if l.id in self.pending else "will allow"
-                self.tree.insert("R:" + r.id, "end", iid="L:" + l.id, text=f"  {l.name}",
-                                 image=self.theme.boxes["on" if l.id in self.pending else "off"],
-                                 values=(fmt_time(t, h24) if t else "", "quiet" if quiet else "",
-                                         self.pings.get(l.id, ""), state), tags=tags)
-        n_changed = len(self.pending ^ self.applied)
-        self.apply_btn.configure(text=f"Apply ({n_changed})" if n_changed else "Apply")
-        self.info_var.set(f"{len(self.applied)} of {len(self.rl.locations())} blocked   |   "
-                          f"server list {self.rl.generated[:10]}")
+        locs = {l.id: l for l in self.rl.locations()}
+        quiet = sorted((i for i in locs if zones.is_quiet(i)), key=_night_distance)
+        self._draw_side(quiet, self.mine)
 
-    def on_click(self, event):
-        if self.tree.identify_region(event.x, event.y) not in ("tree", "cell"):
-            return
-        if self.tree.identify_element(event.x, event.y).endswith("indicator"):
-            return  # expand / collapse arrow
-        iid = self.tree.identify_row(event.y)
-        if not iid or not self.rl:
-            return
-        if iid.startswith("R:"):
-            r = next(x for x in self.rl.regions if x.id == iid[2:])
-            ids = {l.id for l in r.locations}
-            if ids <= self.pending:
-                self.pending -= ids
-            else:
-                self.pending |= ids
+        def row(l: regions.Location) -> views.Row:
+            t = zones.local_time(l.id)
+            blocked, applied = l.id in self.pending, l.id in self.applied
+            state = ("blocked" if applied else "will_block") if blocked else ("will_open" if applied else "open")
+            return views.Row(l.id, l.name, _place(l), fmt_time(t, h24) if t else "", bool(zones.is_quiet(l.id)),
+                             self.pings.get(l.id, ""), state)
+
+        find = self.find_var.get().strip().lower()
+        hint = "Check a location to block it. Green means it's quiet there now (2 to 7 at night)."
+        empty = ""
+        if find:
+            names = {r.id: r.name for r in self.rl.regions}
+            found = [l for l in locs.values()
+                     if find in f"{l.name} {COUNTRIES.get(l.country, '')} {names[l.region_id]}".lower()]
+            title, sub = "Search", f"{len(found)} location{'s' if len(found) != 1 else ''} found."
+            empty = "No location with that name. Try a city, a country or a region."
+            sections = [views.Section("", "", [row(l) for l in found])]
+        elif self.view == "quiet":
+            title, sub = "Quiet now", "It's the middle of the night there. The emptiest hours are at the top."
+            empty = "No location has quiet hours right now. Check again in an hour."
+            sections = [views.Section("", "", [row(locs[i]) for i in quiet])]
+        elif self.view == "mine":
+            title, sub = "From recordings", "Locations your game connected to while you were recording."
+            empty = "Nothing here yet. Open Recorder, start a recording, then start the game and search for a match."
+            sections = [views.Section("", "", [row(locs[i]) for i in self.mine if i in locs])]
         else:
-            self.pending ^= {iid[2:]}
+            title, sub = "All locations", hint
+            sections = [views.Section(r.id, r.name, [row(l) for l in r.locations]) for r in self.rl.regions]
+        self.title_var.set(title)
+        self.sub_var.set(sub)
+        self.list.empty = empty
+        self.list.show(sections, keep)
+        self._draw_dock()
+
+    def _draw_dock(self):
+        n, total = len(self.pending ^ self.applied), len(self.rl.locations())
+        blocked = len(self.applied)
+        text = f"{blocked} blocked, {total - blocked} open" if blocked else "Nothing is blocked"
+        if not n and self._needs_apply():
+            text += ". Click Apply to update your blocks"
+        self.info_var.set(text)
+        label = "Applying..." if self.writing else f"Apply {n} change{'s' if n != 1 else ''}" if n else "Apply"
+        self.apply_btn.configure(text=label, state="disabled" if self.writing else "normal")
+        self.reset_btn.configure(state="normal" if n and not self.writing else "disabled")
+
+    def toggle(self, loc_id: str):
+        self.pending ^= {loc_id}
         self.refresh()
+
+    def toggle_section(self, region_id: str):
+        r = next(x for x in self.rl.regions if x.id == region_id)
+        ids = {l.id for l in r.locations}
+        self.pending = self.pending - ids if ids <= self.pending else self.pending | ids
+        self.refresh()
+
+    def _shown(self) -> set[str]:
+        """Locations in the list right now: Block all and Unblock all work on these."""
+        return {r.id for s in self.list.sections for r in s.rows}
 
     def block_all(self):
-        if self.rl:
-            self.pending = {l.id for l in self.rl.locations()}
-            self.refresh()
+        self.pending = self.pending | self._shown()
+        self.refresh()
 
     def unblock_all(self):
-        self.pending = set()
+        self.pending = self.pending - self._shown()
         self.refresh()
 
     def _my_locations(self) -> list[str]:
@@ -513,23 +572,26 @@ class App:
             return
         program = None if self.all_var.get() else (self.settings.game_path or None)
         if not program and not self.all_var.get():
-            messagebox.showwarning(APP, "Select cod.exe first, or turn on 'Block for all programs'.")
+            self.select("settings")
+            messagebox.showwarning(APP, "Choose cod.exe first, or turn on 'Block for all programs'.")
             return
         blocks = {l.id: l.ranges for l in self.rl.locations() if l.id in self.pending}
         if self.rl and len(blocks) == len(self.rl.locations()):
-            if not messagebox.askyesno(APP, "All locations are blocked. The game will not find a data center.\n\nApply anyway?"):
+            if not messagebox.askyesno(APP, "All locations are blocked, so the game won't find a data center.\n\nApply anyway?"):
                 return
 
-        def run():
-            firewall.apply(blocks, program)
-            locs, prog = firewall.current()
-            self.root.after(0, self._rules_loaded, locs, prog)
-            self.status(f"Applied. {len(locs)} location{'s' if len(locs) != 1 else ''} blocked. Restart the game if it is open.")
-        self.background(run, "Applying firewall rules...")
+        self.write_rules(blocks, program, "Applying... keep GhostLobby open until this is done.",
+                         "Applied. {n} blocked. Restart the game if it is open.")
 
     def toggle_all(self):
         self.settings.all_programs = self.all_var.get()
+        self._game_changed()
+
+    def _game_changed(self):
         self.settings.save()
+        self.path_var.set(self.settings.game_path)
+        if self.rl:
+            self._draw_dock()
 
     def set_platform(self):
         self.settings.platform = self.platform_var.get()
@@ -543,11 +605,10 @@ class App:
             return
         p = game.find(platform)
         if not p:
-            self.status_var.set(f"cod.exe was not found for {platform}. Use 'Select cod.exe'.")
+            self.status_var.set(f"cod.exe was not found for {platform}. Use Choose cod.exe.")
             return
         self.settings.game_path = p
-        self.settings.save()
-        self.path_var.set(p)
+        self._game_changed()
         self.status_var.set(f"Found the game ({platform}).")
         if platform.startswith("Xbox") and not self.all_var.get():
             if messagebox.askyesno(APP, "The Xbox app protects its game folder, so blocks for cod.exe may not "
@@ -559,31 +620,23 @@ class App:
         p = filedialog.askopenfilename(title="Select cod.exe", filetypes=[("cod.exe", "cod.exe"), ("Programs", "*.exe")])
         if p:
             self.settings.game_path = os.path.normpath(p)
-            self.settings.save()
-            self.path_var.set(self.settings.game_path)
+            self._game_changed()
 
     def test_ping(self):
         if not self.rl:
             return
 
-        def ping(ip: str) -> int | None:
-            r = subprocess.run(["ping", "-n", "2", "-w", "1000", ip], capture_output=True, text=True,
-                               creationflags=NO_WINDOW, errors="replace")
-            ms = re.findall(r"[=<](\d+)\s*ms", r.stdout)
-            return min(int(x) for x in ms) if ms else None
-
         def run():
-            locs = self.rl.locations()
+            hosts = {l.id: regions.ping_hosts(l.id) for l in self.rl.locations()}
             with ThreadPoolExecutor(16) as ex:
-                for l in locs:
-                    if not l.ping_ips:
-                        self.pings[l.id] = "-"
-                results = {l.id: list(ex.map(ping, l.ping_ips)) for l in locs if l.ping_ips}
-            for lid, vals in results.items():
-                vals = [v for v in vals if v is not None]
-                self.pings[lid] = f"{min(vals)} ms" if vals else "no reply"
+                jobs = {i: ex.submit(ping_ms, h[0]) for i, h in hosts.items() if h}
+                pings = {i: "-" for i in hosts}
+                for i, job in jobs.items():
+                    ms = job.result()
+                    pings[i] = f"{ms} ms" if ms is not None else "no reply"
+            self.pings = pings
             self.root.after(0, self.refresh)
-            self.status("Ping test done. '-' = no Vultr test server at that location.")
+            self.status("Ping test done. A dash means there's no test server in that place.")
         self.background(run, "Testing ping...")
 
     # ---------- recorder ----------
@@ -591,8 +644,10 @@ class App:
         if self.rec and self.rec.running:
             path = self.rec.stop()
             self.rec_btn.configure(text="Start recording")
-            self.rec_var.set(f"Saved: {path}.csv")
+            self.rec_var.set(f"Saved as {os.path.basename(path)}.csv. Its locations are now under From recordings.")
             self._show_rows()
+            self.mine = None
+            self.refresh()
             return
         if not self.admin:
             messagebox.showwarning(APP, "Start the app as administrator to record.")
@@ -605,7 +660,8 @@ class App:
             messagebox.showerror(APP, str(ex))
             return
         self.rec_btn.configure(text="Stop recording")
-        self.rec_var.set("Recording... search for a match now.")
+        self.rec_var.set("Recording. Start the game and search for a match.")
+        self.refresh()
 
     def _show_rows(self):
         if not self.rec:
@@ -614,77 +670,77 @@ class App:
         self.rtree.delete(*self.rtree.get_children())
         for s in rows:
             if s["blocked"] and not s["allowed"]:
-                res, tags = f"BLOCKED x{s['blocked']}", ("blocked",)
+                res, tags = f"blocked x{s['blocked']}", ("blocked",)
             elif s["blocked"]:
-                res, tags = f"both {s['allowed']}/{s['blocked']}", ("blocked",)
+                res, tags = f"open {s['allowed']}, blocked {s['blocked']}", ("blocked",)
             else:
-                res, tags = f"allowed x{s['allowed']}", ()
+                res, tags = f"open x{s['allowed']}", ()
             self.rtree.insert("", "end", text=s["ip"], tags=tags,
-                              values=(s["proto"], " ".join(s["ports"]), res, s["location"] or _unknown_label(s),
+                              values=(s["location"] or _unknown_label(s), res, s["proto"], " ".join(s["ports"]),
                                       s["program"], s["last"]))
         if self.rec.running:
-            msg = f"Recording... {len(rows)} servers."
+            msg = f"Recording: {len(rows)} server{'s' if len(rows) != 1 else ''} so far."
             if self.rec.error:
                 msg += f"  Problem: {self.rec.error}"
             self.rec_var.set(msg)
 
     STEPS = [
-        ("Record once", "On the Record servers tab, click Start recording before you start the game. "
-                        "Then start the game, search for DMZ, and click Stop once you're in a match."),
-        ("Pick one quiet location", "Open the Quiet times tab to see which of your locations is quiet now. "
-                                    "On the Locations tab, click Block all, then uncheck that one location "
-                                    "(green = quiet hours there). Click Apply."),
+        ("Record once", "In Recorder, click Start recording before you start the game. "
+                        "Start the game, search for DMZ, and stop the recording once you're in a match."),
+        ("Open one quiet location", "In All locations, click Block all. Then go to From recordings and uncheck "
+                                    "one location that's quiet now (green). Click Apply."),
         ("Play", "Restart the game and search again."),
     ]
     NOTES = [
-        "You only record once. Next time, just do steps 2 and 3.",
-        "Allow one location at a time: with several allowed, the game picks the busiest.",
-        "\"Unable to connect to a data center\"? That location is too far for your game. "
-        "Uncheck one more of your locations and click Apply.",
+        "You only record once. Next time, do steps 2 and 3.",
+        "Open one location at a time. With several open, the game picks the busiest.",
+        "\"Unable to connect to a data center\" means that location is too far for your game. Uncheck one more and click Apply.",
         "For solo lobbies, turn Squad Fill off in the game before you search.",
-        "You can close GhostLobby after Apply. The blocks stay on until you click Unblock all, then Apply.",
+        "Blocks stay on after you close GhostLobby. To remove them, click Unblock all in All locations, then Apply.",
     ]
 
-    def show_help(self, title: str = "How to use GhostLobby", at_start: bool = False):
+    def show_help(self, title: str = "How to use GhostLobby"):
+        px = self.theme.px
         w = tk.Toplevel(self.root)
+        w.withdraw()
         w.title(APP)
         w.resizable(False, False)
         w.transient(self.root)
         self.theme.window(w)
-        body = ttk.Frame(w, padding=(20, 16))
+        body = ttk.Frame(w, padding=(px(28), px(22)))
         body.pack(fill="both")
-        ttk.Label(body, text=title, style="Title.TLabel").pack(anchor="w", pady=(0, 10))
+        ttk.Label(body, text=title, style="Title.TLabel").pack(anchor="w", pady=(0, px(14)))
         for n, (head, text) in enumerate(self.STEPS, 1):
             row = ttk.Frame(body)
-            row.pack(fill="x", pady=(0, 8))
-            ttk.Label(row, text=str(n), style="Badge.TLabel").pack(side="left", anchor="n", padx=(0, 10), pady=(2, 0))
+            row.pack(fill="x", pady=(0, px(12)))
+            ttk.Label(row, text=str(n), image=self.theme.image("step", 26, 26, 13, "raised"), compound="center",
+                      style="Step.TLabel").pack(side="left", anchor="n", padx=(0, px(12)))
             col = ttk.Frame(row)
             col.pack(side="left", fill="x")
-            ttk.Label(col, text=head, style="Heading.TLabel").pack(fill="x")
-            ttk.Label(col, text=text, wraplength=360, justify="left").pack(fill="x", pady=(2, 0))
-        ttk.Separator(body).pack(fill="x", pady=(4, 8))
+            ttk.Label(col, text=head, style="Step.TLabel").pack(anchor="w")
+            ttk.Label(col, text=text, wraplength=px(400), justify="left").pack(anchor="w", pady=(px(2), 0))
+        ttk.Frame(body, height=1, style="Line.TFrame").pack(fill="x", pady=(px(4), px(12)))
         for note in self.NOTES:
-            ttk.Label(body, text=note, style="Muted.TLabel", wraplength=390, justify="left",
-                      font=("Segoe UI", 9)).pack(fill="x", pady=(0, 5))
+            ttk.Label(body, text=note, style="Muted.TLabel", wraplength=px(438), justify="left").pack(
+                anchor="w", pady=(0, px(6)))
         buttons = ttk.Frame(body)
-        buttons.pack(fill="x", pady=(8, 0))
+        buttons.pack(fill="x", pady=(px(12), 0))
         btn = ttk.Button(buttons, text="Got it", command=w.destroy, style="Accent.TButton")
         btn.pack(side="right")
         if self.settings.help_at_start:
             def never():
                 self.settings.help_at_start = False
                 self.settings.save()
+                self.pages["settings"].help_var.set(False)
                 w.destroy()
-            ttk.Button(buttons, text="Don't show again", command=never).pack(side="right", padx=(0, 6))
-        if at_start:
-            ttk.Label(buttons, text="Shows each time GhostLobby starts.", style="Muted.TLabel",
-                      font=("Segoe UI", 9)).pack(side="left")
+            ttk.Button(buttons, text="Don't show at start", command=never).pack(side="right", padx=(0, px(8)))
         w.bind("<Return>", lambda e: w.destroy())
         w.bind("<Escape>", lambda e: w.destroy())
         w.update_idletasks()
-        x = self.root.winfo_rootx() + (self.root.winfo_width() - w.winfo_width()) // 2
-        y = self.root.winfo_rooty() + (self.root.winfo_height() - w.winfo_height()) // 3
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - w.winfo_reqwidth()) // 2
+        y = self.root.winfo_rooty() + (self.root.winfo_height() - w.winfo_reqheight()) // 3
         w.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        w.deiconify()
         w.grab_set()
         btn.focus_set()
         return w
@@ -698,134 +754,136 @@ class App:
     def _tick(self):
         if not self.busy:
             self.refresh()
-            self.draw_times()
         now = datetime.now()
         self.root.after(60_000 - (now.second * 1000 + now.microsecond // 1000) + 50, self._tick)
 
     def on_close(self):
+        if self.writing:  # closing now would leave some locations open
+            self.closing = True
+            self.status_var.set("Still applying. GhostLobby closes by itself when it's done.")
+            return
         if self.rec and self.rec.running:
             self.rec.stop()
         self.root.destroy()
 
 
-class SettingsWindow:
-    _open = None
+class SettingsPage(ttk.Frame):
+    """Everything that isn't needed for each match, in two columns."""
 
     def __init__(self, app: "App"):
-        if SettingsWindow._open is not None and SettingsWindow._open.winfo_exists():
-            SettingsWindow._open.lift()
-            return
+        super().__init__(app.root)
         self.app = app
-        w = self.win = SettingsWindow._open = tk.Toplevel(app.root)
-        app.theme.window(w)
-        w.title(f"{APP} - settings")
-        w.resizable(False, False)
-        w.transient(app.root)
-        f = ttk.Frame(w, padding=16)
-        f.pack(fill="both")
+        px, st = app.theme.px, app.settings
+        self.list_var = tk.BooleanVar(value=st.auto_update_list)
+        self.app_var = tk.BooleanVar(value=st.check_app_updates)
+        self.help_var = tk.BooleanVar(value=st.help_at_start)
+        self.time_var = tk.StringVar(value=TIME_FORMATS[st.time_format])
+        app.all_var = tk.BooleanVar(value=st.all_programs)
+        app.path_var = tk.StringVar()
+        app.platform_var = tk.StringVar(value=st.platform)
 
-        ttk.Label(f, text="Updates", style="Heading.TLabel").pack(anchor="w")
-        self.list_var = tk.BooleanVar(value=app.settings.auto_update_list)
-        self.app_var = tk.BooleanVar(value=app.settings.check_app_updates)
-        ttk.Checkbutton(f, text="Update the server list automatically (weekly)", variable=self.list_var,
-                        command=self.save).pack(anchor="w", pady=(4, 0))
-        ttk.Checkbutton(f, text="Check for new GhostLobby versions at start", variable=self.app_var,
-                        command=self.save).pack(anchor="w", pady=(2, 0))
-        row = ttk.Frame(f)
-        row.pack(fill="x", pady=(6, 0))
-        ttk.Button(row, text="Update server list now", command=self.update_list).pack(side="left")
-        self.list_lbl = ttk.Label(row, text=self._list_text(), style="Muted.TLabel")
-        self.list_lbl.pack(side="left", padx=8)
+        ttk.Label(self, text="Settings", style="Title.TLabel", padding=(px(20), px(18), 0, px(14))).pack(anchor="w")
+        cols = ttk.Frame(self, padding=(px(20), 0))
+        cols.pack(fill="both", expand=True)
+        left, right = ttk.Frame(cols), ttk.Frame(cols)
+        left.grid(row=0, column=0, sticky="new")
+        right.grid(row=0, column=1, sticky="new", padx=(px(40), 0))
+        cols.columnconfigure((0, 1), weight=1, uniform="half")
+        wrap = px(340)
 
-        ttk.Separator(f).pack(fill="x", pady=12)
-        ttk.Label(f, text="Time", style="Heading.TLabel").pack(anchor="w")
-        row = ttk.Frame(f)
-        row.pack(fill="x", pady=(6, 0))
-        ttk.Label(row, text="Time format:").pack(side="left")
-        self.time_var = tk.StringVar(value=TIME_FORMATS[app.settings.time_format])
-        tcb = ttk.Combobox(row, textvariable=self.time_var, values=list(TIME_FORMATS.values()),
-                           state="readonly", width=20)
-        tcb.pack(side="left", padx=8)
+        def group(parent, title: str) -> ttk.Frame:
+            f = ttk.Frame(parent)
+            f.pack(fill="x", pady=(0, px(24)))
+            ttk.Label(f, text=title, style="Heading.TLabel").pack(anchor="w", pady=(0, px(6)))
+            return f
+
+        def note(parent, text: str) -> ttk.Label:
+            label = ttk.Label(parent, text=text, style="Muted.TLabel", wraplength=wrap, justify="left")
+            label.pack(anchor="w", pady=(px(4), 0))
+            return label
+
+        def row(parent, top: int = 8) -> ttk.Frame:
+            f = ttk.Frame(parent)
+            f.pack(fill="x", pady=(px(top), 0))
+            return f
+
+        g = group(left, "Game")
+        ttk.Entry(g, textvariable=app.path_var, state="readonly").pack(fill="x")
+        cb = ttk.Combobox(row(g), textvariable=app.platform_var, values=game.PLATFORMS, state="readonly", width=24)
+        cb.pack(side="left")
+        cb.bind("<<ComboboxSelected>>", lambda e: app.set_platform())
+        r = row(g)
+        ttk.Button(r, text="Find game", command=app.find_game).pack(side="left")
+        ttk.Button(r, text="Choose cod.exe", command=app.browse_game).pack(side="left", padx=px(8))
+        ttk.Checkbutton(row(g), text="Block for all programs", variable=app.all_var,
+                        command=app.toggle_all).pack(anchor="w")
+        note(g, "Turn this on only if blocks don't work, for example with the Xbox app. Then click Apply.")
+
+        g = group(left, "Display")
+        r = row(g, 0)
+        ttk.Label(r, text="Time format").pack(side="left", padx=(0, px(10)))
+        tcb = ttk.Combobox(r, textvariable=self.time_var, values=list(TIME_FORMATS.values()), state="readonly", width=20)
+        tcb.pack(side="left")
         tcb.bind("<<ComboboxSelected>>", lambda e: self.save())
+        ttk.Checkbutton(row(g), text="Show the how-to when GhostLobby starts", variable=self.help_var,
+                        command=self.save).pack(anchor="w")
 
-        ttk.Separator(f).pack(fill="x", pady=12)
-        ttk.Label(f, text="Help", style="Heading.TLabel").pack(anchor="w")
-        self.help_var = tk.BooleanVar(value=app.settings.help_at_start)
-        ttk.Checkbutton(f, text="Show the how-to when GhostLobby starts", variable=self.help_var,
-                        command=self.save).pack(anchor="w", pady=(4, 0))
+        g = group(right, "Updates")
+        ttk.Checkbutton(g, text="Update the server list every week", variable=self.list_var,
+                        command=self.save).pack(anchor="w")
+        ttk.Checkbutton(g, text="Check for new GhostLobby versions", variable=self.app_var,
+                        command=self.save).pack(anchor="w")
+        ttk.Button(row(g), text="Update server list now", command=self.update_list).pack(side="left")
+        self.list_lbl = note(g, "")
 
-        ttk.Separator(f).pack(fill="x", pady=12)
-        ttk.Label(f, text="Fix problems", style="Heading.TLabel").pack(anchor="w")
-        row = ttk.Frame(f)
-        row.pack(fill="x", pady=(6, 0))
-        ttk.Button(row, text="Remove all blocks", command=self.remove_all).pack(side="left")
-        ttk.Label(row, text="Deletes only GhostLobby's firewall rules.", style="Muted.TLabel").pack(side="left", padx=8)
-        row = ttk.Frame(f)
-        row.pack(fill="x", pady=(6, 0))
-        ttk.Button(row, text="Reset Windows log setting", command=self.reset_audit).pack(side="left")
-        ttk.Label(row, text="Use if GhostLobby closed during a recording.", style="Muted.TLabel").pack(side="left", padx=8)
-        row = ttk.Frame(f)
-        row.pack(fill="x", pady=(6, 0))
-        ttk.Button(row, text="Open recordings folder", command=app.open_recordings).pack(side="left")
-        ttk.Button(row, text="Clear recordings", command=self.clear_recordings).pack(side="left", padx=(6, 0))
-        ttk.Label(row, text="Use after test runs, then record once again.", style="Muted.TLabel").pack(side="left", padx=8)
+        g = group(right, "Fix problems")
+        r = row(g, 0)
+        ttk.Button(r, text="Remove all blocks", command=self.remove_all).pack(side="left")
+        ttk.Button(r, text="Clear recordings", command=self.clear_recordings).pack(side="left", padx=px(8))
+        ttk.Button(row(g), text="Reset Windows log setting", command=self.reset_audit).pack(side="left")
+        note(g, "Remove all blocks deletes only GhostLobby's firewall rules. Reset the log setting if "
+                "GhostLobby closed during a recording.")
 
-        ttk.Separator(f).pack(fill="x", pady=12)
-        ttk.Label(f, text="About", style="Heading.TLabel").pack(anchor="w")
-        ttk.Label(f, text=f"GhostLobby {__version__}  -  License: GPL-3.0").pack(anchor="w", pady=(4, 0))
-        ttk.Label(f, text="Blocks Call of Duty server locations with Windows Firewall rules. "
-                          "Never touches the game.", style="Muted.TLabel", wraplength=420).pack(anchor="w", pady=(2, 0))
-        links = ttk.Frame(f)
-        links.pack(anchor="w", pady=(6, 0))
+        g = group(right, "About")
+        ttk.Label(g, text=f"GhostLobby {__version__}, GPL-3.0 license").pack(anchor="w")
+        note(g, "Uses Windows Firewall only. It never touches the game.")
+        r = row(g, 6)
         for text, url in (("Repository", update.REPO_URL), ("Releases", update.RELEASES_URL)):
-            l = ttk.Label(links, text=text, style="Link.TLabel", cursor="hand2")
-            l.pack(side="left", padx=(0, 14))
-            l.bind("<Button-1>", lambda e, u=url: os.startfile(u))
-        ttk.Button(f, text="Close", command=w.destroy, style="Accent.TButton").pack(anchor="e", pady=(14, 0))
-        w.bind("<Escape>", lambda e: w.destroy())
-        w.update_idletasks()
-        x = app.root.winfo_rootx() + (app.root.winfo_width() - w.winfo_width()) // 2
-        y = app.root.winfo_rooty() + (app.root.winfo_height() - w.winfo_height()) // 3
-        w.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+            link = ttk.Label(r, text=text, style="Link.TLabel", cursor="hand2")
+            link.pack(side="left", padx=(0, px(16)))
+            link.bind("<Button-1>", lambda e, u=url: os.startfile(u))
+        self.bind("<Map>", lambda e: self.list_lbl.configure(text=self._list_text()))
 
     def _list_text(self) -> str:
         rl = self.app.rl
-        return f"{len(rl.locations())} locations, from {rl.generated[:10]}" if rl else ""
+        return f"{len(rl.locations())} locations, updated {rl.generated[:10]}" if rl else "Not downloaded yet"
 
     def save(self):
-        self.app.settings.auto_update_list = self.list_var.get()
-        self.app.settings.check_app_updates = self.app_var.get()
-        self.app.settings.help_at_start = self.help_var.get()
-        self.app.settings.time_format = next(k for k, v in TIME_FORMATS.items() if v == self.time_var.get())
-        self.app.settings.save()
+        st = self.app.settings
+        st.auto_update_list = self.list_var.get()
+        st.check_app_updates = self.app_var.get()
+        st.help_at_start = self.help_var.get()
+        st.time_format = next(k for k, v in TIME_FORMATS.items() if v == self.time_var.get())
+        st.save()
         self.app.refresh()
-        self.app.draw_times()
-        self.app.settings.save()
 
     def update_list(self):
         def run():
-            self.app.rl = regions.update(DATA)
-            self.app.root.after(0, self.app._data_ready)
+            self.app._download()
             self.app.status(f"Server list updated: {len(self.app.rl.locations())} locations.")
-            if self.win.winfo_exists():
-                self.app.root.after(0, lambda: self.list_lbl.configure(text=self._list_text()))
+            self.app.root.after(0, lambda: self.list_lbl.configure(text=self._list_text()))
         self.app.background(run, "Downloading the server list (about 30 seconds)...")
 
     def remove_all(self):
         if not self.app.admin:
-            messagebox.showwarning(APP, "Start GhostLobby as administrator to remove blocks.", parent=self.win)
+            messagebox.showwarning(APP, "Start GhostLobby as administrator to remove blocks.")
             return
 
-        def run():
-            firewall.clear()
-            locs, prog = firewall.current()
-            self.app.root.after(0, self.app._rules_loaded, locs, prog)
-            self.app.status("All GhostLobby blocks removed. Restart the game.")
-        self.app.background(run, "Removing blocks...")
+        self.app.write_rules({}, None, "Removing blocks...", "All GhostLobby blocks removed. Restart the game.")
 
     def clear_recordings(self):
         if self.app.rec and self.app.rec.running:
-            messagebox.showinfo(APP, "Stop the recording first.", parent=self.win)
+            messagebox.showinfo(APP, "Stop the recording first.")
             return
         folder = os.path.join(DATA, "recordings")
         try:
@@ -833,25 +891,26 @@ class SettingsWindow:
         except OSError:
             files = []
         if not files:
-            messagebox.showinfo(APP, "There are no recordings.", parent=self.win)
+            messagebox.showinfo(APP, "There are no recordings.")
             return
         if not messagebox.askyesno(APP, f"Delete all {len(files) // 2 or len(files)} recordings? This can't be undone.\n\n"
-                                        "Afterwards, record once again with nothing blocked.", parent=self.win):
+                                        "Afterwards, record once again with nothing blocked."):
             return
         for f in files:
             try:
                 os.remove(os.path.join(folder, f))
             except OSError:
                 pass
-        self.app.draw_times()
+        self.app.mine = None
+        self.app.refresh()
         self.app.status("Recordings deleted. Record once again with nothing blocked.")
 
     def reset_audit(self):
         if not self.app.admin:
-            messagebox.showwarning(APP, "Start GhostLobby as administrator to do this.", parent=self.win)
+            messagebox.showwarning(APP, "Start GhostLobby as administrator to do this.")
             return
         if self.app.rec and self.app.rec.running:
-            messagebox.showinfo(APP, "Stop the recording first.", parent=self.win)
+            messagebox.showinfo(APP, "Stop the recording first.")
             return
         restored = recorder.restore_stale(DATA)
         if not restored:
@@ -871,6 +930,10 @@ def main():
         if rc > 32:
             return
         # The user said no to the prompt: open in view-only mode.
+    try:  # sharp text on displays set to 125% and more
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except (AttributeError, OSError):
+        pass
     root = tk.Tk()
     App(root, is_admin())
     root.mainloop()

@@ -2,6 +2,35 @@
 
 All notable changes to GhostLobby. Each `## [version]` section is also the text of that GitHub release.
 
+## [1.5.0]
+
+### New look
+
+- A cleaner window with a sidebar: **All locations**, **Quiet now**, **From recordings**, Recorder, Settings and Help.
+- New neutral light and dark colors. Text is sharp on displays set to 125% and more.
+- Search for a city, country or region.
+- Game and platform moved to **Settings**. **Quiet now** replaces the Quiet times tab.
+
+### More servers covered
+
+- Added Amazon AWS, i3D.net and Servers.com, which also host Call of Duty servers. There are now 97 locations.
+- **Test ping** works for about 50 locations, up from 32.
+- If a provider can't be reached during an update, its servers stay in your list.
+
+### Faster
+
+- **Apply** is about 10 times faster: blocking every location takes 2 to 3 seconds.
+
+### Fixed
+
+- Closing GhostLobby while **Apply** was still working left some locations open, usually Europe, Africa, Asia and Oceania. The window now stays open until every block is written, then closes by itself.
+- **Apply** now checks that every firewall rule was written. If one fails, it tells you instead of saying "Applied".
+- GhostLobby warns you when Windows Firewall is turned off, because blocks do nothing then.
+- If your PC shuts down during **Apply**, GhostLobby warns you at the next start and selects your choices again.
+- Game folders with non-English letters in their path now work.
+
+**After updating:** check your locations and click **Apply** once, so your blocks use the new server list.
+
 ## [1.4.0]
 
 ### Changed

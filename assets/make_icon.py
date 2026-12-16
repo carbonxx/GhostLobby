@@ -45,9 +45,31 @@ def draw() -> Image.Image:
     return img
 
 
+def draw_small() -> Image.Image:
+    """Same ghost for small sizes: bigger, with a plain light controller, so it stays readable."""
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((0, 0, S - 1, S - 1), radius=220, fill=BLUE)
+    left, right, top, base = 212, 812, 90, 820
+    w = right - left
+    d.ellipse((left, top, right, top + w), fill=WHITE)
+    d.rectangle((left, top + w // 2, right, base), fill=WHITE)
+    bump = w / 3
+    for i in range(3):
+        d.ellipse((left + i * bump, base - bump / 2, left + (i + 1) * bump, base + bump / 2), fill=WHITE)
+    for cx in (400, 624):
+        d.ellipse((cx - 62, 270, cx + 62, 430), fill=EYE)
+    d.rounded_rectangle((300, 560, 724, 720), radius=80, fill=LIGHT)
+    d.ellipse((280, 570, 440, 790), fill=LIGHT)
+    d.ellipse((584, 570, 744, 790), fill=LIGHT)
+    return img
+
+
 if __name__ == "__main__":
-    big = draw()
+    big, small = draw(), draw_small()
     big.resize((256, 256), Image.LANCZOS).save(os.path.join(HERE, "icon.png"))
-    big.resize((256, 256), Image.LANCZOS).save(
-        os.path.join(HERE, "icon.ico"), sizes=[(16, 16), (20, 20), (24, 24), (32, 32), (40, 40), (48, 48), (64, 64), (128, 128), (256, 256)])
+    frames = [(small if n <= 64 else big).resize((n, n), Image.LANCZOS) for n in (16, 20, 24, 32, 40, 48, 64, 128, 256)]
+    frames[-1].save(os.path.join(HERE, "icon.ico"), sizes=[f.size for f in frames], append_images=frames[:-1])
+    for size in (32, 40, 48, 64):  # logo in the window, one for each display scale
+        small.resize((size, size), Image.LANCZOS).save(os.path.join(HERE, f"logo-{size}.png"))
     print("ok")

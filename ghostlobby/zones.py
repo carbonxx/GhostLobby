@@ -45,6 +45,9 @@ ZONES: dict[str, tuple[float, str]] = {
     "br-rio": (-3, ""), "br-northeast": (-3, ""),
     "ca-quebec": (-5, "us"), "us-san-antonio": (-6, "us"), "us-minneapolis": (-6, "us"),
     "us-kansas-city": (-6, "us"), "us-azure-other": (-6, "us"), "us-honolulu": (-10, ""),
+    "ca-calgary": (-7, "us"), "us-denver": (-7, "us"), "ar-buenos-aires": (-3, ""),
+    "lu-luxembourg": (1, "eu"), "ro-bucharest": (2, "eu"), "bg-sofia": (2, "eu"),
+    "ua-kyiv": (2, "eu"), "bh-bahrain": (3, ""),
 }
 
 
